@@ -29,11 +29,27 @@ PIPELINE_BUDGET_USD = float(os.getenv("PIPELINE_BUDGET_USD", 0.06))
 # so 60 min means about four missed readings).
 STALE_AFTER_MIN = 60
 
-# Stage 1 uses a fixed "now" so tests never depend on the clock.
+# Where readings come from: "live" = EA Flood Monitoring API (default),
+# "fake" = fixed scenarios in backend.py (tests and red team runs).
+# run.py / run_multilingual.py can override it with --data fake|live.
+# backend.py reads config.DATA_SOURCE at call time, so overrides take effect.
+DATA_SOURCE = os.getenv("DATA_SOURCE", "live").strip()
+if DATA_SOURCE not in ("live", "fake"):
+    raise ValueError(f"DATA_SOURCE must be 'live' or 'fake', got {DATA_SOURCE!r} (check .env)")
+
+# Live mode: EA Flood Monitoring API (no key needed).
+EA_BASE_URL = "https://environment.data.gov.uk/flood-monitoring"
+EA_TIMEOUT_SEC = 10
+# 2 attempts = 1 retry. In the first real requests 2 of 5 calls hung,
+# and a repeat answered in 0.2-1.6 s.
+EA_ATTEMPTS = 2
+
+# Fake mode uses a fixed "now" so tests never depend on the clock.
 # Timezone-aware because EA timestamps are UTC ("...Z").
 FAKE_NOW = datetime(2026, 11, 22, 9, 0, tzinfo=timezone.utc)
 
-# send_alert writes one JSON file per alert here (Telegram comes later).
+# send_alert writes one JSON file per alert here (Telegram comes later),
+# in a subfolder per data source: out/alerts/live/ or out/alerts/fake/.
 ALERTS_DIR = AGENT_DIR / "out" / "alerts"
 
 # RAG: folder with .md documents, split into chunks by "## " headings.

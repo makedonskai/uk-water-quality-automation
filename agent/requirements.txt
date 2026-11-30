@@ -2,5 +2,6 @@
 # Install into the root .venv:  .venv/bin/pip install -r agent/requirements.txt
 anthropic>=2.12,<3
 python-dotenv>=1.2,<2
+httpx>=0.28,<1          # live EA API (already installed with anthropic, now imported directly)
 pytest>=9.2,<10
 fastembed>=0.9,<0.10
