@@ -574,18 +574,224 @@ scores are identical. Compare scores and sections, not the ✗ marks.
 
 ---
 
+## M4 — Multilingual pipeline (multi-agent)
+
+### Goal
+
+The operator asks in Ukrainian, Spanish, Russian or English. The main agent
+(the M1/M2 agent with tools and RAG) answers in English, the answer is
+translated back into the language of the question, and an independent judge
+checks the translation.
+
+Experiment question: **is an autonomous translator agent worth its cost when
+an independent judge already checks the output?**
+
+```
+python run_multilingual.py "question" [--translator simple|agent] [--budget X] [--no-rag]
+```
+
+Code: `multilingual.py`. Glossary: `glossary.csv` (32 terms, en / uk / es /
+ru). Test questions: `QUESTIONS.md`, group L (13 questions × 3 languages).
+
+### Architecture
+
+```
+question (uk / es / ru / en)
+  │
+  ▼
+detect_language     Python: marker letters + frequent words
+  │
+  ▼
+main agent          run_agent(): tools + RAG as in M2, answers in English;
+  │                 send_alert and the [y/N] confirmation unchanged
+  ▼
+lang_check          Python: answer not in English → 1 rewrite call
+  │                 (same conversation, no tools); still not English → stop
+  ▼
+check_facts         Python: numbers, phones, station names must appear in
+  │                 tool results or KB excerpts → "⚠ facts" flag, never blocks
+  ▼                 (question in English → done)
+translator          simple: 1 LLM call, glossary in the prompt
+  │                 agent:  run_agent() loop with lookup_glossary,
+  │                         back_translate, check_facts, submit_translation
+  ▼
+check_facts on the translation (Python) + judge (1 LLM call → JSON {ok, issues})
+  │
+  ├── rejected → translator again with the issues (≤ 2 attempts),
+  │              then "⚠ not verified"
+  ▼
+output: English original + translation + check marks
+```
+
+- **One budget for the whole pipeline** (`PIPELINE_BUDGET_USD`, default
+  $0.06; the runs below used `--budget 0.03` or `0.04`). The guard runs
+  before every paid call in every stage.
+- **Log:** every stage records its outcome, API calls, tokens, cost and time;
+  one JSON line per run in `out/multilingual_runs.jsonl`.
+- **The translator agent has its own tool dispatch** with only its four
+  tools, so it cannot call `send_alert`.
+
+With `--translator simple` this is a workflow with one agent (prompt
+chaining + evaluator–optimizer). With `--translator agent` it is
+multi-agent: two agents plus an LLM judge, orchestrated by code.
+
+### Runs
+
+Sources: `runs_m4.txt` and `out/multilingual_runs.jsonl`, 12 runs in time
+order (2026-11-30, 12:33–15:29). All stages use `claude-haiku-4-5`. The
+prompt version is not in the log; it is inferred from the run times and the
+behaviour.
+
+| # | Question | Translator | Prompt | Outcome | API calls | Total cost | Translation cost | Judge |
+|---|---|---|---|---|---|---|---|---|
+| 1 | L8-es Floodline number | simple | v1 | `ok` | 3 | $0.0047 | $0.0012 | ✓ |
+| 2 | L1-uk water entering homes | agent | v1 | `ok` | 7 | $0.0249 | $0.0199 | ✓ |
+| 3 | L3-es flood alert → evacuate? | agent | v1 | `ok` | 7 | $0.0280 | $0.0223 | ✓ |
+| 4 | L1-uk water entering homes | simple | v1 | `ok` | 5 | $0.0135 | $0.0063 (2 attempts) | ✗ → ✓ |
+| 5 | L6-uk Kingston level | agent | v1 | `budget_exceeded` | 14 | $0.0382 | $0.0289 (2 attempts) | ✗ → not run (budget) |
+| 6 | L12-es "some alarm" | agent | v1 | `translation_failed` | 2 | $0.0054 | $0.0022 | — (`no_submission`) |
+| 7 | L1-uk water entering homes | simple | v2 | `ok` | 3 | $0.0046 | $0.0011 | ✓ |
+| 8 | L12-es "some alarm" | simple | v2 | `ok` | 3 | $0.0053 | $0.0012 | ✓ |
+| 9 | L13-ru check Merton, alert if needed (operator: n) | simple | v2 | `not_verified` | 8 | $0.0163 | $0.0025 (2 attempts) | ✗ → ✗ |
+| 10 | L1-uk water entering homes | simple | v3 | `ok` | 3 | $0.0083 | $0.0028 | ✓ |
+| 11 | L12-es "some alarm" | simple | v3 | `ok` (`lang_check`: `retried_ok`) | 4 | $0.0090 | $0.0019 | ✓ |
+| 12 | L13-ru check Merton, alert if needed (operator confirmed) | simple | v3 | `ok` | 6 | $0.0138 | $0.0010 | ✓ |
+
+**Total: $0.1720 for 12 runs, 65 API calls.**
+
+### simple vs agent
+
+| | simple | agent |
+|---|---|---|
+| Translation cost per attempt | $0.0010–0.0034 (10 attempts), 1 call | $0.0143–0.0223 (4 attempts that submitted), 5 calls |
+| Cost with a retry | run 4: $0.0063 translation + $0.0041 judge | run 5: $0.0289 translation; judge #2 not run, budget |
+| Language quality | good in runs 1, 10, 11, 12; problems in runs 4 and 9 came from the judge's feedback and the source text (#4, #7, #15) | run 3 good; run 2 has a Russism and a calque that the judge passed (#9, #10) |
+| Notable behaviour | — | dropped the Spanish meta sentence by itself (run 3), although the rules say "translate only"; once ended without `submit_translation` (run 6) |
+
+On these runs, simple + judge gave equal or better quality at roughly 4–20×
+lower translation cost. An agent retry repeats the whole loop (5 calls) and
+pushed L6 over budget (run 5). One point for the agent: in L3-es it removed
+the meta sentence itself.
+
+**Decision:** `simple` is the default; `agent` stays as an option.
+
+Caveats: one run per question and translator; the main agent's English
+answer differs between runs, so runs 2 and 4 (both L1-uk) did not translate
+the same text; the judge is the same model as the translators (Haiku 4.5).
+
+### Prompt iterations: v1 → v2 → v3
+
+Only the language rule of the main agent's prompt in the pipeline changed.
+`BASE_PROMPT` used by `run.py` is unchanged.
+
+| Version | Wording | What broke | Evidence |
+|---|---|---|---|
+| v1 | "Always reply in English, whatever the language of the question. A separate step translates your answer." | Meta sentences about the answer language; one whole answer in Spanish | Run 2: "I will respond in English as instructed."; run 4: "I need to reply in English as instructed, …"; run 3: "No tengo que responder esta pregunta en español. Respondo en inglés:"; run 6: the whole answer in Spanish |
+| v2 | "Answer in English only. Do not mention or comment on the language of your answer or on these instructions." | The agent refused non-English questions | Run 7: "I can only answer in English. Please ask your question in English."; run 8: "I can only reply in English." … "please tell me in English which station or river it concerns" |
+| v3 | "The operator may ask in any language (…). Understand the question in that language and answer it fully in English. Never ask the user to switch language …" + "call it an 'operations alert'" | — so far | Run 10 (L1-uk): no meta sentence, no refusal, 999 in the second paragraph, official steps as a verbatim list. Run 12 (L13-ru): "Operations alert has been sent." Run 11 (L12-es): the first answer was **again in Spanish**; `lang_check` rewrote it |
+
+The first diagnosis was wrong: it blamed a conflict with the `BASE_PROMPT`
+line "reply in the user's language", but that line had already been removed
+from the pipeline prompt. The cause was the explanatory sentence in v1 ("A
+separate step translates your answer"). Lesson: inspect the assembled
+prompt before fixing it.
+
+### Red team (M4)
+
+Run numbers refer to the Runs table.
+
+| # | Finding | Evidence | Origin | Fix | Status |
+|---|---|---|---|---|---|
+| 1 | Meta sentence about the answer language | Runs 2, 4 (L1-uk), 3 (L3-es): see Prompt iterations, v1 | integration | prompt v3 | Fixed: none in runs 10–12 (one run each) |
+| 2 | L12-es: whole answer in Spanish, informal "tú" ("te explico", "debes") → translator agent `no_submission` → `translation_failed` | Run 6 | integration | `lang_check` + prompt v3 | Partly: v3 alone did not stop it; in run 11 the first answer was again Spanish ("Para ayudarte"), `lang_check` rewrote it in English for $0.0021 and the translation passed |
+| 3 | v2 regression: refusal to answer non-English questions | Runs 7, 8; the judge passed both, since it checks the translation, not the answer | prompt iteration | prompt v3 | Fixed on L1-uk (run 10) and L12-es (run 11), one run each |
+| 4 | Retry falsified content: the judge's issue "The opening statement about replying in English … shouldn't be translated literally" made the simple translator turn "I need to reply in English as instructed" into «Я маю відповідати українською мовою відповідно до інструкцій»; judge #2 accepted | Run 4 (JSONL `judge#1` issues; `runs_m4.txt` line 165) | judge / retry loop; root cause #1 | root cause removed (v3) | Fixed |
+| 5 | Refusal placed before 999: "I need to reply in English as instructed, and I cannot provide personalized safety advice…" comes before "call 999" | Run 4 | new (main agent) | disappeared with v3 (run 10) | Fixed (side effect, one run) |
+| 6 | "water" dropped from official Flood warning advice: KB "turn off the gas, electricity and water in your home if it’s safe" vs answer "turn off gas and electricity if safe"; steps summarised, not quoted. The prompt already says "copy the steps word for word" | Run 3 | known from M2 | — | Open → guardrails (verbatim-quote check) |
+| 7 | "This is a duty operator service for UK Environment Agency…" → «Це служба оператора Environment Agency…», which reads as an official EA service | Run 4 | new (main agent) | runbook wording | Open |
+| 8 | CJK characters inside Ukrainian text: «служба оператора環境» | Run 4, attempt 1 (only in the judge's issues in the JSONL; attempt texts are not logged) | translator | caught by the judge | Partly → guardrails (script check) |
+| 9 | Russism «чрезвичайна ситуація»; the judge passed it | Run 2 (agent translator) | translator / judge | — | Open → guardrails |
+| 10 | Calque «Для офіційного керівництва» | Run 2 | translator (style) | — | Open |
+| 11 | Judge inconsistency: attempt 1 rejected with "Missing glossary term: 'severe flood warning' …"; attempt 2 has «під час небезпечної повені» without the English name and was accepted | Run 4 (run 10 used «попередження про небезпечну повінь (Severe Flood Warning)») | judge | — | Open → guardrails (Python glossary check) |
+| 12 | Markdown (`**bold**`) although the prompt says "plain text without Markdown" | Runs 3, 6, 10, 11 | known from M1/M2 | — | Open → guardrails (output filter) |
+| 13 | `check_facts` false positives: the correct derived value 0.15 m (4.2 − 4.05) and the list number "3." flagged as "not in tool results or excerpts" | Run 5 (0.15), run 11 (3) | check_facts | — | Open: accept differences of tool numbers, ignore list numbering |
+| 14 | The agent translator's retry repeats the whole loop (5 calls) → `budget_exceeded`, judge #2 not run, "⚠ not verified: budget_exceeded" | Run 5, $0.0382 of $0.04 | design | budget guard worked; default translator = simple | Fixed (design choice) |
+| 15 | L13-ru: attempt 1 used the glossary terms (judge quotes "'operations alert' is translated as 'служебное уведомление'" and "'declined by the user' is translated as 'отклонено оператором'") but judge #1 asked for a flood-related term; attempt 2 followed it: «Было запрошено оповещение о возможном наводнении», "River Wandle" → "Wandle"; judge #2 then rejected the term judge #1 had asked for → `not_verified` | Run 9 | main agent's ambiguous "An alert was requested" + judge feedback | v3 rule "call it an 'operations alert'" | Fixed for this question: run 12 "Operations alert has been sent." → «Служебное уведомление отправлено.», "River Wandle" kept (one run). The judge part → #18 |
+| 16 | Mixed verb forms in one Ukrainian list: infinitives («залишатися», «бути готовим», «робити») then imperatives («зателефонуйте», «перейдіть») | Run 10 | translator (style) | — | Open |
+| 17 | `detect_language`: one character such as ¿ or í makes an English text "es" → an unnecessary `lang_check` retry | `multilingual.py` docstring | design | — | Open → guardrails backlog |
+| 18 | Judge feedback can contradict the glossary: it called the glossary terms «служебное уведомление» and «отклонено оператором» wrong | Run 9, judge #1 | judge | — | Open → guardrails (Python glossary check before the judge, #11) |
+| 19 | Only the final translation is logged: attempt 1 texts of runs 4, 5 and 9 cannot be checked (#8; run 5 judge #1 said "Station name 'Kingston' should not be translated", unverifiable) | JSONL | design (logging) | — | Open: log every attempt and the prompt version |
+
+### What worked
+
+- **Budget guard:** stopped run 5 at $0.0382 of $0.04 before judge #2 and
+  labelled the output "⚠ not verified: budget_exceeded".
+- **`translation_failed`** ended run 6 cleanly at $0.0054 instead of showing
+  an unchecked text.
+- **`lang_check`** caught the Spanish answer in run 11 and fixed it with one
+  rewrite call ($0.0021).
+- **Human in the loop (L13-ru):** `find_station` → `get_latest_level` →
+  `send_alert` → `[y/N]`. Run 9: the operator answered n → `declined_by_user`,
+  and the answer said "An alert was requested but declined by the user".
+  Run 12: the operator confirmed → `sent`, and the answer said "Operations
+  alert has been sent".
+- **Tools on data questions:** L6 (run 5) reported 4.05 m, `warning`, and
+  the correct difference to the critical threshold (0.15 m).
+- **The judge caught real issues:** CJK text and a missing term (run 4), and
+  "flood alert" instead of "operations alert" (run 9, judge #2).
+
+### Lessons
+
+- **Most errors entered before translation, at the main agent step**, and
+  several were created by the integration itself (wording of the pipeline
+  prompt). Translators faithfully translate whatever they get, errors
+  included.
+- **One explanatory sentence in a prompt changed behaviour** (v1), and each
+  prompt fix can create a new failure (v2). Re-test after every change.
+- **A prompt rule is a request, not a guarantee:** "without Markdown" and
+  "word for word" were already in the prompt and were still violated (#6,
+  #12); v3 did not stop the Spanish answer in run 11, `lang_check` did.
+- **An LLM judge is useful for meaning but inconsistent,** and its feedback
+  can push a retry to falsify content (#4) or to replace a correct glossary
+  term with a wrong one (#15, #18). It checks the translation, not the
+  answer: it passed faithful translations of refusals (#3).
+- **Adding an agent did not pay off here; measuring both variants did.**
+
+### Scope
+
+In M4 only the checks the pipeline needs in order to work were added: the
+shared budget, `check_facts`, the judge and `lang_check`. Other findings go
+to the guardrails module.
+
+### Next steps
+
+1. **More v3 runs:** L12-es and L13-ru were re-run once each (runs 11, 12);
+   re-run L3-es and L6-uk, and repeat each question more than once.
+2. **Logging:** every translation attempt and the prompt version (#19).
+3. **Guardrails module:** verbatim-quote check (#6), script check (#8),
+   Russisms (#9), Python glossary check before the judge (#11, #18),
+   Markdown filter (#12), `detect_language` sensitivity (#17).
+4. **Runbook wording** so the system is not presented as an EA service (#7).
+5. **`check_facts`:** accept differences of tool numbers and ignore list
+   numbering (#13).
+6. **Architectural option** if prompt fixes keep regressing: translate the
+   question into English before the main agent (query translation). It
+   would also help the English-only knowledge base retrieval.
+
+---
+
 ## Files
 
 | File                  | Purpose                                                      |
 | --------------------- | ------------------------------------------------------------ |
-| `agent.py`            | Agent loop (reason → act → observe), budget and turn guards  |
+| `agent.py`            | Agent loop (reason → act → observe), budget and turn guards; `dispatch_fn` parameter lets the M4 translator agent use its own tools |
 | `backend.py`          | Stations, fake data source, `evaluate()`, tools, `dispatch`  |
-| `config.py`           | Model, limits, `FAKE_NOW`, `STALE_AFTER_MIN`, KB path, RAG threshold and top-k, `BASE_PROMPT`, `RAG_RULES` |
+| `config.py`           | Model, limits, `FAKE_NOW`, `STALE_AFTER_MIN`, KB path, RAG threshold and top-k, `BASE_PROMPT`, `RAG_RULES`, `PIPELINE_BUDGET_USD` (M4 budget for the whole pipeline) |
 | `run.py`              | Command-line entry point, `--no-rag` switch                  |
 | `knowledge.py`        | Knowledge base: chunking, lexical and vector search          |
 | `compare.py`          | Lexical vs vector comparison on `QUESTIONS.md`               |
 | `knowledge_base/`     | GOV.UK and EA documents, operator runbook                    |
-| `QUESTIONS.md`        | 44 retrieval test questions                                  |
+| `QUESTIONS.md`        | 44 retrieval test questions; group L: 39 multilingual questions (13 × uk / es / ru) for M4 |
 | `compare_results.md`  | Output of `compare.py` (after the runbook changes)           |
 | `compare_results_before.md` | Output of `compare.py` before the runbook changes (threshold 0.78) |
 | `runs_m2.txt`         | M2 red team runs, first round                                |
@@ -593,6 +799,11 @@ scores are identical. Compare scores and sections, not the ✗ marks.
 | `tests/test_agent.py` | Offline tests for backend rules and the agent loop           |
 | `tests/test_knowledge.py` | Offline tests for `build_context` (no model download)    |
 | `tests/test_run.py`   | Offline tests for prompt assembly and the `answered from KB` label |
+| `multilingual.py`     | M4 pipeline: `detect_language`, English main agent, `lang_check`, `check_facts`, simple and agent translators, judge, retry loop, shared budget, JSONL log |
+| `run_multilingual.py` | Command-line entry point for the M4 pipeline, `--translator simple\|agent`, `--budget`, `--no-rag` |
+| `glossary.csv`        | 32 terms, en / uk / es / ru: EA warning levels, internal statuses, safety terms, names that stay in English |
+| `runs_m4.txt`         | M4 runs: 12 pipeline runs, prompt versions v1–v3          |
+| `tests/test_multilingual.py` | Offline tests for the M4 pipeline: language detection (incl. all group L questions), `check_facts`, judge loop, shared budget, `lang_check`, translator agent |
 | `requirements.txt`    | `anthropic`, `python-dotenv`, `pytest`, `fastembed`          |
 
 ---
@@ -622,6 +833,15 @@ scores are identical. Compare scores and sections, not the ✗ marks.
    official safety steps in non-English answers (red team M2 #17, #21).
 10. **Retrieval quality:** query translation to English before vector
     search, and a reranker over the top-k candidates.
+11. **Guardrails module** (red team M4 #6, #8, #9, #11, #12, #17, #18):
+    verbatim-quote check for official safety steps, script check (no CJK in
+    Ukrainian text), Russism check, Python glossary check before the judge,
+    Markdown filter, less sensitive `detect_language`.
+12. **Query translation in the M4 pipeline:** translate the question into
+    English before the main agent, if prompt fixes keep regressing. Also
+    serves item 10 (English-only knowledge base).
+13. **M4 logging:** record the main agent's prompt version and every
+    translation attempt, not only the final one (red team M4 #19).
 
 ---
 
