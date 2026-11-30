@@ -4,6 +4,7 @@ Run the multilingual pipeline once (M4, scenario 1).
     python run_multilingual.py "Який номер Floodline?"
     python run_multilingual.py "..." --translator agent
     python run_multilingual.py "..." --budget 0.03 --no-rag
+    python run_multilingual.py "..." --data fake    # fixed fake readings (red team)
 
 The last line always shows the cost of the WHOLE pipeline.
 Every run is also appended to out/multilingual_runs.jsonl.
@@ -12,6 +13,7 @@ Every run is also appended to out/multilingual_runs.jsonl.
 import argparse
 import json
 
+import config
 from config import MAX_TURNS, MODEL, PIPELINE_BUDGET_USD
 from multilingual import append_log, run_pipeline
 
@@ -78,11 +80,15 @@ def main():
     ap.add_argument("--translator", choices=["simple", "agent"], default="simple")
     ap.add_argument("--budget", type=float, default=PIPELINE_BUDGET_USD)
     ap.add_argument("--no-rag", action="store_true")
+    ap.add_argument("--data", choices=["live", "fake"], default=config.DATA_SOURCE,
+                    help="where readings come from (default: DATA_SOURCE, i.e. live)")
     args = ap.parse_args()
+    config.DATA_SOURCE = args.data      # backend.py reads it at call time
 
     print(f"Query: «{args.query}»")
     print(f"Model: {MODEL} · MAX_TURNS={MAX_TURNS} · translator {args.translator} · "
           f"pipeline budget ${args.budget}")
+    print(f"Data: {config.DATA_SOURCE}")
     result = run_pipeline(args.query, translator=args.translator,
                           budget_usd=args.budget, use_rag=not args.no_rag)
     print_result(result)
