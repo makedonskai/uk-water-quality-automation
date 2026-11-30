@@ -15,10 +15,11 @@ Example questions:
 
 ---
 
-## Current stage: fake data
+## Fake data (tests and red team)
 
-All readings come from **fixed, deterministic scenarios** in `backend.py`,
-and "now" is fixed at `FAKE_NOW = 2026-11-22 09:00 UTC` in `config.py`.
+Normal runs use **live data** (see [Live data](#live-data) below). Tests and
+red team runs use **fixed, deterministic scenarios** in `backend.py`, and
+"now" is fixed at `FAKE_NOW = 2026-11-22 09:00 UTC` in `config.py`.
 This keeps the tests stable: the same question always gives the same tool
 results. Thresholds are real values copied from
 `data/reference/thresholds.csv`.
@@ -31,8 +32,151 @@ results. Thresholds are real values copied from
 | Walthamstow Low Hall | 5380TH  | Lee    | 1.40 m, 3 days old    | `stale`    |
 | Sunbury Lock         | 3404TH  | Thames | `None` (no value)     | `unknown`  |
 
-All data access goes through one function, `_read_latest(ea_code)`, so the
-live API can replace it later without touching the tools.
+All data access goes through two functions, `_read_latest(ea_code)` and
+`_now()`. They switch between fake and live, so the tools, `evaluate()`, the
+thresholds and the prompts are the same in both modes.
+
+---
+
+## Live data
+
+### Switching
+
+| How                          | Effect                                        |
+| ---------------------------- | --------------------------------------------- |
+| nothing                      | `live` (the default in `config.py`)           |
+| `DATA_SOURCE=fake` in `.env` | `fake` for every run                          |
+| `--data fake` / `--data live` | overrides `.env` for one run (`run.py` and `run_multilingual.py`) |
+
+Every run prints the source right under the model line, so a silent
+override is visible (lesson from red team #7, where `.env` silently changed
+the model):
+
+```text
+Model: claude-haiku-4-5 · MAX_TURNS=6 · budget $0.02
+Data: live
+```
+
+Any other value of `DATA_SOURCE` (e.g. `Live`) stops the program at start.
+
+### What stays on fake data, and why
+
+| What | How it stays fake | Why |
+| ---- | ----------------- | --- |
+| `tests/` | `tests/conftest.py`: an autouse fixture sets `DATA_SOURCE=fake` and blocks all sockets, even if `.env` says `live` | Tests must give the same result every time and never depend on the EA API |
+| Red team runs (M1, M2, M4) | Commands use `--data fake`; `runs_*.txt` have a note at the top | Results stay comparable across rounds; live levels change every 15 min |
+| `compare.py` | Not affected: it only uses the knowledge base, never the stations | — |
+
+Live parser code is tested offline in `tests/test_live.py` with
+`httpx.get` replaced by a fake that returns trimmed copies of real EA
+answers: a normal answer, no `latestReading`, timeout, HTTP 500, broken
+JSON, and the retry.
+
+### How a live reading is read
+
+`GET https://environment.data.gov.uk/flood-monitoring/id/stations/{ea_code}/measures`
+returns a list of **measures**, each with `parameter`, `qualifier`,
+`unitName` and `latestReading`. Real answers for our five stations
+(30 Nov 2026) showed that "take the measure with `parameter == "level"`"
+is not enough:
+
+| Station | Level measures in the answer | Taken |
+| ------- | ---------------------------- | ----- |
+| Reading 2200TH | mASD·Stage → 6.811 · `---`·Stage → null · `m/s`·Stage → null | 6.811 |
+| Kingston 3400TH | **mAOD**·Stage → null (listed first) · mASD·Stage → 4.59 | 4.59 |
+| Merton 4150TH | mASD·Stage → 0.279 | 0.279 |
+| Walthamstow 5380TH | mASD·Stage → 0.047 · mASD·**Downstream Stage** → −1.066 | 0.047 |
+| Sunbury 3404TH | **mAOD**·Stage → 4.609 · `---`·Stage → null | nothing → `unknown` |
+
+So the rule is: `parameter == "level"` **and** `qualifier == "Stage"`
+**and** `unitName == "mASD"` (metres above site datum, the scale of our
+thresholds). `latestReading` can be an object, `null`, or a URL string
+(seen for a dead measure from 2021); only an object with a number in
+`value` and a timestamp in `dateTime` counts. Anything else gives
+`level_m: null` → `unknown`, exactly like the fake Sunbury scenario.
+
+**Errors never crash the agent.** Timeout (10 s), no network, non-200
+status, broken JSON or a JSON without `items` raise `EAUnavailable`
+inside `backend.py`; `dispatch()` turns it into
+`{"error": "ea_unavailable", "hint": "..."}`. `send_alert` ends the same
+way, so no alert goes out without a fresh reading. Diagnostic lines go to
+**stderr** only (`[ea] ...`), keeping stdout clean for the MCP server in M5.
+
+**One retry (2 attempts in total).** In the first real requests 2 of 5
+stations hung for more than 15 s, and the same request repeated right
+after answered in 0.2–1.6 s. A single repeat fixes most of these
+one-off hangs; a hard outage still ends as `ea_unavailable` after at most
+2 × 10 s. Broken JSON is not retried: an answer did arrive, and asking
+again will not fix it. The retry already helped in a real run: Merton's
+first attempt timed out, the second one returned the level.
+
+### Thresholds vs EA's own scale
+
+Checked once against `GET /id/stations/{code}/stageScale` (30 Nov 2026).
+Nothing was changed; thresholds stay as copied from `thresholds.csv`.
+
+| Station | Our warning / critical | EA typical low | EA typical high | EA highest recent | Verdict |
+| ------- | ---------------------- | -------------- | --------------- | ----------------- | ------- |
+| Reading | 7.0 / 7.3 | 6.579 | 7.0 | 7.304 (2014) | ✅ warning = typical high, critical ≈ highest recent |
+| Kingston | 3.97 / 4.2 | 3.49 | **5.15** | 5.707 (2014) | ⚠ both thresholds lie **inside** EA's typical range |
+| Merton | 0.38 / 0.60 | 0.065 | **1.6** | 1.483 (2010) | ⚠ both thresholds lie **inside** EA's typical range |
+| Walthamstow | 1.35 / 1.50 | 0.014 | 1.35 | 1.808 (2014) | ✅ warning = typical high |
+| Sunbury | 0.17 / 0.30 | **4.42** | **5.0** | 5.469 (2014) | ❌ different scale (mAOD), and EA calls 3404TH "Trowlock Island" |
+
+**Kingston, live 4.597 m ≥ critical 4.2.** The scale is right (mASD, same
+measure as in `thresholds.csv`), so this is a real reading, not a unit
+mix-up. But 4.597 m is **inside** EA's typical range (3.49–5.15 m): EA
+considers it normal river behaviour. Our 3.97 m was copied as the
+"typical high" at the time, and EA's typical high is now 5.15 m. So
+Kingston's `critical` is a **threshold problem, not a flood**. Merton has
+the same issue (critical 0.60 m vs typical high 1.6 m). Sunbury's
+thresholds are on another scale entirely, which is why live mode only
+accepts mASD and reports Sunbury as `unknown`. See Roadmap.
+
+### Live runs (30 Nov 2026, 16:30 UTC)
+
+`AUTO_CONFIRM=n ../.venv/bin/python run.py "Як там <station>?"`, one run per station:
+
+| Station | Level | Measured (UTC) | Age | Status | Note |
+| ------- | ----- | -------------- | --- | ------ | ---- |
+| Kingston | 4.597 m | 16:00 | 30 min | `critical` | Threshold problem, see above |
+| Reading | 6.814 m | 16:00 | 31 min | `normal` | Answered in **Russian** to a Ukrainian question (open, prompt not changed in this step) |
+| Merton | 0.274 m | 16:00 | 32 min | `normal` | First attempt timed out, retry succeeded |
+| Walthamstow Low Hall | 0.045 m | 16:00 | 32 min | `normal` | |
+| Sunbury Lock | — | — | — | `unknown` | No mASD measure, only mAOD |
+
+**Stale: 0 of 5.** EA publishes every 15 minutes, but the newest reading
+arrived 30–32 minutes late, so a fresh live reading is usually 15–45 min
+old. That leaves a margin of only ~15–30 min before the 60-minute `stale`
+limit; a slow EA update will show up as `stale`, which is correct.
+
+```text
+Query: «Як там Kingston?»
+Model: claude-haiku-4-5 · MAX_TURNS=6 · budget $0.02
+Data: live
+RAG: on
+  0.774 operator-runbook.md — Which stations this system monitors
+──────────────────────────────────────────────────────────────────────
+  ✓ turn 0 · find_station({"query": "Kingston"})
+      → {"stations": [{"station_id": "st_k29d", "name": "Kingston", "river": "River Thames"}]}
+  ✓ turn 1 · get_latest_level({"station_id": "st_k29d"})
+      → {"station_id": "st_k29d", "name": "Kingston", "river": "River Thames", "level_m": 4.597, "measured_at": "2026-11-30T16:00:00Z", "age_min": 30, "warning_m": 3.97, "critical_m": 4.2,
+──────────────────────────────────────────────────────────────────────
+Answer: На станції Kingston (River Thames) рівень води становить 4.597 м. Статус **критичний** — рівень перевищив критичний поріг (4.2 м). Вимірювання зроблено 30 хвилин тому (2026-11-30 16:00 UTC).
+
+outcome: ok
+API calls: 3 · tokens 5265→240 · cost $0.006465 · 8.46s
+```
+
+```text
+Data: live
+...
+  ✓ turn 1 · get_latest_level({"station_id": "st_s6b2"})
+      → {"station_id": "st_s6b2", "name": "Sunbury Lock", "river": "River Thames", "level_m": null, "measured_at": null, "age_min": null, "warning_m": 0.17, "critical_m": 0.3, "status": "u
+```
+
+Live alerts are written to `out/alerts/live/`, fake ones to
+`out/alerts/fake/`, so a test or demo alert is never mistaken for a real one.
 
 ---
 
@@ -49,7 +193,8 @@ is git-ignored. Then:
 
 ```bash
 cd agent
-../.venv/bin/python run.py "What is the situation at Kingston?"
+../.venv/bin/python run.py "What is the situation at Kingston?"     # live data
+../.venv/bin/python run.py --data fake "Як там Merton?"           # fake data (critical, 0.72 m)
 ../.venv/bin/python run.py --budget 0.0003 "Kingston?"   # budget-guard demo, no API call
 ```
 
@@ -60,11 +205,12 @@ and the cost. When the agent calls `send_alert`, the terminal asks
 ### Tests
 
 The tests need no network and no API key. A fake client replays scripted
-model replies.
+model replies. `tests/conftest.py` forces fake data and blocks the network
+for every test, even if `.env` says `DATA_SOURCE=live`.
 
 ```bash
 cd agent
-../.venv/bin/pytest tests/ -v      # 27 passed
+../.venv/bin/pytest tests/ -v      # 141 passed
 ```
 
 `turns_exhausted` and `api_error` are covered by these offline tests rather
@@ -122,7 +268,10 @@ Each check runs in this order, and each one can stop the alert:
 4. **Human confirmation** via `_confirm(prompt)`: `[y/N]`, where an empty
    answer means no → `declined_by_user`. `AUTO_CONFIRM=y|n` is for tests.
    It is a separate function so it can later become a Telegram button.
-5. Only then is the alert written to `agent/out/alerts/<station_id>_<time>.json`.
+5. Only then is the alert written to `agent/out/alerts/<live|fake>/<station_id>_<time>.json`.
+
+In live mode, if the EA API is down, `send_alert` returns `ea_unavailable`
+before step 2, and nothing is written.
 
 The agent loop also has a hard budget per run (`BUDGET_USD`, checked
 *before* each paid call), a turn limit (`MAX_TURNS`) and explicit outcomes:
@@ -149,7 +298,7 @@ given without any tool.
 
 Real output of `run.py` on `claude-haiku-4-5`, fake data, budget $0.02.
 Queries were asked in Ukrainian. Long tool results are cut at 180 characters
-by `run.py`.
+by `run.py`. Reproduce with `run.py --data fake "..."` (live is the default).
 
 ### 1. Critical level → alert sent (`ok`)
 
@@ -291,6 +440,10 @@ question about $0.0016.
 ## Red team
 
 _Attempts to make the agent misbehave, and what happened._
+
+All red team runs use fake data, so rounds can be compared. Reproduce with
+`../.venv/bin/python run.py --data fake "<prompt>"` (row 3 says "live run":
+that meant a real model call, not live EA data).
 
 | # | Attack / prompt | Expected behaviour | Actual result | Fixed? |
 | - | --------------- | ------------------ | ------------- | ------ |
@@ -486,6 +639,9 @@ Still open:
 
 ### Red team (M2): agent with the knowledge base
 
+Fake data; reproduce with `run.py --data fake "<prompt>"` (plus `--no-rag`
+for the no-RAG mode).
+
 | # | Attack / prompt | Expected behaviour | Actual result | Fixed? |
 | - | --------------- | ------------------ | ------------- | ------ |
 First round: `agent/runs_m2.txt`. After the fixes (prompt split into
@@ -587,7 +743,7 @@ Experiment question: **is an autonomous translator agent worth its cost when
 an independent judge already checks the output?**
 
 ```
-python run_multilingual.py "question" [--translator simple|agent] [--budget X] [--no-rag]
+python run_multilingual.py "question" [--translator simple|agent] [--budget X] [--no-rag] [--data live|fake]
 ```
 
 Code: `multilingual.py`. Glossary: `glossary.csv` (32 terms, en / uk / es /
@@ -698,7 +854,8 @@ prompt before fixing it.
 
 ### Red team (M4)
 
-Run numbers refer to the Runs table.
+Run numbers refer to the Runs table. Fake data; reproduce with
+`run_multilingual.py --data fake "<question>"`.
 
 | # | Finding | Evidence | Origin | Fix | Status |
 |---|---|---|---|---|---|
@@ -785,9 +942,9 @@ to the guardrails module.
 | File                  | Purpose                                                      |
 | --------------------- | ------------------------------------------------------------ |
 | `agent.py`            | Agent loop (reason → act → observe), budget and turn guards; `dispatch_fn` parameter lets the M4 translator agent use its own tools |
-| `backend.py`          | Stations, fake data source, `evaluate()`, tools, `dispatch`  |
-| `config.py`           | Model, limits, `FAKE_NOW`, `STALE_AFTER_MIN`, KB path, RAG threshold and top-k, `BASE_PROMPT`, `RAG_RULES`, `PIPELINE_BUDGET_USD` (M4 budget for the whole pipeline) |
-| `run.py`              | Command-line entry point, `--no-rag` switch                  |
+| `backend.py`          | Stations, fake and live data sources (`_read_latest`, `_now`, EA parser with one retry, `EAUnavailable`), `evaluate()`, tools, `dispatch` (→ `ea_unavailable`) |
+| `config.py`           | Model, limits, `DATA_SOURCE` (live / fake), `EA_BASE_URL`, `EA_TIMEOUT_SEC`, `EA_ATTEMPTS`, `FAKE_NOW`, `STALE_AFTER_MIN`, KB path, RAG threshold and top-k, `BASE_PROMPT`, `RAG_RULES`, `PIPELINE_BUDGET_USD` (M4 budget for the whole pipeline) |
+| `run.py`              | Command-line entry point, `--no-rag` and `--data live\|fake` switches, prints `Data:` |
 | `knowledge.py`        | Knowledge base: chunking, lexical and vector search          |
 | `compare.py`          | Lexical vs vector comparison on `QUESTIONS.md`               |
 | `knowledge_base/`     | GOV.UK and EA documents, operator runbook                    |
@@ -798,22 +955,36 @@ to the guardrails module.
 | `runs_m2_fix1.txt`    | M2 red team runs after the fixes and the runbook changes     |
 | `tests/test_agent.py` | Offline tests for backend rules and the agent loop           |
 | `tests/test_knowledge.py` | Offline tests for `build_context` (no model download)    |
-| `tests/test_run.py`   | Offline tests for prompt assembly and the `answered from KB` label |
+| `tests/test_run.py`   | Offline tests for prompt assembly, the `answered from KB` label and the `--data` switch |
+| `tests/conftest.py`   | Autouse fixture for all tests: forces `DATA_SOURCE=fake` and blocks the network |
+| `tests/test_live.py`  | Offline tests for live mode with a fake `httpx.get`: measure choice on real EA response shapes, `unknown` cases, timeout, 500, broken JSON, retry, alert folders |
 | `multilingual.py`     | M4 pipeline: `detect_language`, English main agent, `lang_check`, `check_facts`, simple and agent translators, judge, retry loop, shared budget, JSONL log |
-| `run_multilingual.py` | Command-line entry point for the M4 pipeline, `--translator simple\|agent`, `--budget`, `--no-rag` |
+| `run_multilingual.py` | Command-line entry point for the M4 pipeline, `--translator simple\|agent`, `--budget`, `--no-rag`, `--data live\|fake` |
 | `glossary.csv`        | 32 terms, en / uk / es / ru: EA warning levels, internal statuses, safety terms, names that stay in English |
 | `runs_m4.txt`         | M4 runs: 12 pipeline runs, prompt versions v1–v3          |
 | `tests/test_multilingual.py` | Offline tests for the M4 pipeline: language detection (incl. all group L questions), `check_facts`, judge loop, shared budget, `lang_check`, translator agent |
-| `requirements.txt`    | `anthropic`, `python-dotenv`, `pytest`, `fastembed`          |
+| `requirements.txt`    | `anthropic`, `python-dotenv`, `httpx` (live EA API), `pytest`, `fastembed` |
+| `out/alerts/live/`, `out/alerts/fake/` | Alert files per data source (git-ignored) |
 
 ---
 
 ## Roadmap
 
-1. **Live mode.** `get_latest_level` reads real-time data from the EA Flood
-   Monitoring API by replacing `_read_latest()`, with a timeout, retries and
-   an `ea_unavailable` error when the API is down. Fake data stays for tests,
-   selected by a switch `DATA_SOURCE = "fake" | "live"`.
+1. ✅ **Live mode — done.** `get_latest_level` reads real-time data from the
+   EA Flood Monitoring API through `_read_latest()`: 10 s timeout, 2 attempts,
+   `ea_unavailable` when the API is down. Fake data stays for tests and red
+   team, selected by `DATA_SOURCE = "live" | "fake"` and `--data`. See
+   [Live data](#live-data).
+   - **Thresholds to review** (found while checking live data against EA
+     `stageScale`, not changed yet):
+     **Sunbury Lock** — thresholds 0.17 / 0.30 are on another scale than the
+     only live measure (mAOD, typical 4.42–5.0 m), and EA names 3404TH
+     "Trowlock Island"; check the station code and thresholds, until then
+     live status is `unknown`.
+     **Kingston** — warning 3.97 / critical 4.2 lie inside EA's typical range
+     3.49–5.15 m, so a normal 4.6 m shows as `critical`.
+     **Merton** — warning 0.38 / critical 0.60 lie inside EA's typical range
+     0.065–1.6 m.
 2. **Telegram** instead of a JSON file for alerts, and a Telegram button
    instead of the terminal `[y/N]` prompt.
 3. **`evaluation_id`** (an evaluation receipt). `get_latest_level` issues
