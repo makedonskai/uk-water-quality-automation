@@ -88,8 +88,10 @@ def _result(answer, outcome, trace, failures, turns, started, **extra):
 
 
 def run_agent(query: str, system: str = SYSTEM_PROMPT, tools: list = None,
-              budget_usd: float = BUDGET_USD) -> dict:
+              budget_usd: float = BUDGET_USD, dispatch_fn=None) -> dict:
     tools = to_anthropic_tools(TOOLS if tools is None else tools)
+    # Default: backend tools, as before. The translator passes its own.
+    dispatch_fn = dispatch_fn or dispatch
     # Системний промпт в Anthropic передається окремим параметром, не в messages.
     messages = [{"role": "user", "content": query}]
     trace, failures = [], []
@@ -128,7 +130,7 @@ def run_agent(query: str, system: str = SYSTEM_PROMPT, tools: list = None,
         results = [] 
         for tu in tool_uses:
             args = tu.input or {}
-            output = dispatch(tu.name, args)
+            output = dispatch_fn(tu.name, args)
             step = {"turn": turn, "tool": tu.name, "input": args,
                     "output": output}
             failed = "error" in output

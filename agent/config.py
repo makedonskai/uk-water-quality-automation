@@ -21,6 +21,10 @@ MAX_TURNS = int(os.getenv("MAX_TURNS", 6))
 # Hard budget per run, in USD. The agent stops before the next paid call.
 BUDGET_USD = float(os.getenv("BUDGET_USD", 0.02))
 
+# Hard budget for the whole multilingual pipeline (all stages together):
+# main agent + translator (+ retry) + judge. See multilingual.py.
+PIPELINE_BUDGET_USD = float(os.getenv("PIPELINE_BUDGET_USD", 0.06))
+
 # A reading older than this is "stale" (EA publishes every 15 min,
 # so 60 min means about four missed readings).
 STALE_AFTER_MIN = 60

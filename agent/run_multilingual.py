@@ -1,0 +1,93 @@
+"""
+Run the multilingual pipeline once (M4, scenario 1).
+
+    python run_multilingual.py "Який номер Floodline?"
+    python run_multilingual.py "..." --translator agent
+    python run_multilingual.py "..." --budget 0.03 --no-rag
+
+The last line always shows the cost of the WHOLE pipeline.
+Every run is also appended to out/multilingual_runs.jsonl.
+"""
+
+import argparse
+import json
+
+from config import MAX_TURNS, MODEL, PIPELINE_BUDGET_USD
+from multilingual import append_log, run_pipeline
+
+LINE = "─" * 70
+
+
+def print_result(r: dict):
+    lang = r["lang"]
+    print(f"Language: {lang}" + (" (no clear markers, treated as uk)" if lang == "uk?" else ""))
+    if r.get("hits"):
+        for score, file, section in r["hits"]:
+            print(f"  RAG {score:.3f} {file} — {section}")
+    print(LINE)
+
+    for step in r.get("trace", []):
+        mark = "✗" if step.get("failed") else "✓"
+        print(f"  {mark} turn {step['turn']} · {step['tool']}"
+              f"({json.dumps(step['input'], ensure_ascii=False)})")
+        print(f"      → {json.dumps(step['output'], ensure_ascii=False)[:180]}")
+    print(LINE)
+
+    lang_check = next((s for s in r["stages"] if s["stage"] == "lang_check"), None)
+    if r["stages"][1]["outcome"] != "ok":
+        print("Agent stopped (message as is, not translated):")
+    elif lang_check and lang_check["outcome"] != "ok" and lang_check["outcome"] != "retried_ok":
+        print(f"⚠ Agent answer is not in English ({lang_check['answer_lang']}, "
+              f"after retry: {lang_check['retry_lang']}); shown as is, not translated:")
+    elif lang_check and lang_check["outcome"] == "retried_ok":
+        print(f"EN (original, rewritten in English after an answer in "
+              f"{lang_check['answer_lang']}):")
+    else:
+        print("EN (original):")
+    print(r.get("answer_en", ""))
+    if r["facts_issues"]:
+        print("⚠ facts: " + "; ".join(r["facts_issues"]))
+
+    if r["translation"]:
+        print(LINE)
+        print(f"{lang.rstrip('?').upper()} (translation · {r['translator']} · "
+              f"attempt {r['attempts']}/2):")
+        print(r["translation"])
+        if r["verified"]:
+            print("checks: facts ✓ · judge ✓")
+        else:
+            print("⚠ not verified: " + ("; ".join(r["translation_issues"]) or r["outcome"]))
+    elif lang.rstrip("?") != "en" and r["outcome"] in (
+            "budget_exceeded", "translation_failed", "main_not_english"):
+        print(f"⚠ translation skipped: {r['outcome']}")
+
+    print(LINE)
+    print("stages:")
+    for s in r["stages"]:
+        print(f"  {s['stage']:<12} {s['outcome']:<16} calls {s['calls']} · "
+              f"tokens {s['in']}→{s['out']} · ${s['cost_usd']:.6f} · {s['sec']}s")
+    print(f"\noutcome: {r['outcome']}")
+    u = r["usage"]
+    print(f"PIPELINE TOTAL: ${r['cost_usd']:.4f} of ${r['budget_usd']} budget · "
+          f"{u['calls']} API calls · tokens {u['in']}→{u['out']} · {r['elapsed_sec']}s")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("query")
+    ap.add_argument("--translator", choices=["simple", "agent"], default="simple")
+    ap.add_argument("--budget", type=float, default=PIPELINE_BUDGET_USD)
+    ap.add_argument("--no-rag", action="store_true")
+    args = ap.parse_args()
+
+    print(f"Query: «{args.query}»")
+    print(f"Model: {MODEL} · MAX_TURNS={MAX_TURNS} · translator {args.translator} · "
+          f"pipeline budget ${args.budget}")
+    result = run_pipeline(args.query, translator=args.translator,
+                          budget_usd=args.budget, use_rag=not args.no_rag)
+    print_result(result)
+    append_log(result)
+
+
+if __name__ == "__main__":
+    main()
