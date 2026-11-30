@@ -1,3 +1,4 @@
+# Fake data. Since 30 Nov 2026 live data is the default: reproduce these runs with `run_multilingual.py --data fake "..."`.
 Query: «¿Cuál es el número de teléfono de Floodline?»
 Model: claude-haiku-4-5 · MAX_TURNS=6 · translator simple · pipeline budget $0.03
 Language: es

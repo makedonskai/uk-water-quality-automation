@@ -88,14 +88,17 @@ including why the system uses both n8n and Python rather than one or the other.
 
 | Station ID | Name                 | River  | Warning (m) | Critical (m) |
 | ---------- | -------------------- | ------ | ----------- | ------------ |
-| 2200TH     | Reading              | Thames | 7.0         | 7.3          |
-| 3400TH     | Kingston             | Thames | 3.97        | 4.2          |
-| 5380TH     | Walthamstow Low Hall | Lee    | 1.35        | 1.50         |
+| 2200TH     | Reading              | Thames | 7.0         | 7.27         |
+| 3400TH     | Kingston             | Thames | 5.15        | 5.43         |
+| 5380TH     | Walthamstow Low Hall | Lee    | 1.35        | 1.77         |
 | 3404TH     | Sunbury Lock         | Thames | 0.17        | 0.30         |
-| 4150TH     | Merton               | Wandle | 0.38        | 0.60         |
+| 4150TH     | Merton               | Wandle | 1.6         | 1.71         |
 
-Thresholds are derived from the EA API's `stageScale` and the public flood
-warning service. They live in `data/reference/thresholds.csv`.
+Thresholds live in `data/reference/thresholds.csv`. Since 30 Nov 2026 they
+follow one rule from the EA API's `stageScale`: warning = `typicalRangeHigh`,
+critical = midpoint of `typicalRangeHigh` and `maxOnRecord` (Sunbury Lock not
+updated yet; details in `agent/README.md`, section Thresholds). The V1 n8n
+workflow `workflows/02-fetch-all-stations.json` still uses the old values.
 
 ---
 

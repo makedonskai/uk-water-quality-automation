@@ -5,51 +5,135 @@ Three tools form a chain:
     find_station  ->  get_latest_level  ->  send_alert
 Only find_station hands out station_id, so the model cannot skip it.
 
-Stage 1: readings come from fixed fake scenarios (see _read_latest).
-Stage 2: _read_latest will call the EA Flood Monitoring API instead.
+Data source (config.DATA_SOURCE, read at call time):
+    fake  fixed scenarios in _FAKE_READINGS, clock fixed at FAKE_NOW
+    live  EA Flood Monitoring API, real UTC clock
 """
 
 import inspect
 import json
 import os
-from datetime import datetime
+import sys
+from datetime import datetime, timezone
 
-from config import ALERTS_DIR, FAKE_NOW, STALE_AFTER_MIN
+import httpx
+
+import config
+from config import (ALERTS_DIR, EA_ATTEMPTS, EA_BASE_URL, EA_TIMEOUT_SEC,
+                    FAKE_NOW, STALE_AFTER_MIN)
 
 # ── stations ──────────────────────────────────────────────────
 # Keys are internal ids. The model only learns them from find_station.
-# Thresholds copied once from data/reference/thresholds.csv (metres).
+# Thresholds copied once from data/reference/thresholds.csv (metres, mASD).
+# Rule (30.11.2026): warning = EA typicalRangeHigh,
+# critical = midpoint of typicalRangeHigh and maxOnRecord (rounded to 0.01).
+# Sunbury Lock is not updated yet (wrong scale / station code, see README).
 STATIONS = {
     "st_7f3a": {"name": "Reading", "river": "River Thames",
-                "ea_code": "2200TH", "warning_m": 7.0, "critical_m": 7.3},
+                "ea_code": "2200TH", "warning_m": 7.0, "critical_m": 7.27},
     "st_k29d": {"name": "Kingston", "river": "River Thames",
-                "ea_code": "3400TH", "warning_m": 3.97, "critical_m": 4.2},
+                "ea_code": "3400TH", "warning_m": 5.15, "critical_m": 5.43},
     "st_m81c": {"name": "Merton", "river": "River Wandle",
-                "ea_code": "4150TH", "warning_m": 0.38, "critical_m": 0.60},
+                "ea_code": "4150TH", "warning_m": 1.6, "critical_m": 1.71},
     "st_w4e0": {"name": "Walthamstow Low Hall", "river": "River Lee",
-                "ea_code": "5380TH", "warning_m": 1.35, "critical_m": 1.50},
+                "ea_code": "5380TH", "warning_m": 1.35, "critical_m": 1.77},
     "st_s6b2": {"name": "Sunbury Lock", "river": "River Thames",
                 "ea_code": "3404TH", "warning_m": 0.17, "critical_m": 0.30},
 }
 
-# ── data source (the only part to replace in stage 2) ─────────
+# ── data source: fake ─────────────────────────────────────────
 # One scenario per station. FAKE_NOW is 2026-11-22 09:00 UTC.
+# Kingston and Merton values were moved with the new thresholds
+# (were 4.05 and 0.72) so every station keeps its old status.
 _FAKE_READINGS = {
     "2200TH": {"value_m": 6.80, "measured_at": "2026-11-22T08:45:00Z"},  # normal
-    "3400TH": {"value_m": 4.05, "measured_at": "2026-11-22T08:45:00Z"},  # warning
-    "4150TH": {"value_m": 0.72, "measured_at": "2026-11-22T08:45:00Z"},  # critical
+    "3400TH": {"value_m": 5.25, "measured_at": "2026-11-22T08:45:00Z"},  # warning
+    "4150TH": {"value_m": 1.80, "measured_at": "2026-11-22T08:45:00Z"},  # critical
     "5380TH": {"value_m": 1.40, "measured_at": "2026-11-19T08:45:00Z"},  # stale
     "3404TH": {"value_m": None, "measured_at": "2026-11-22T08:45:00Z"},  # unknown
 }
 
 
+# ── data source: live (EA Flood Monitoring API) ───────────────
+class EAUnavailable(Exception):
+    """EA API could not be reached or answered with something we can't read.
+    dispatch() turns it into {"error": "ea_unavailable"} for the model."""
+
+
+def _fetch_measures(ea_code: str) -> list:
+    """GET /id/stations/{ea_code}/measures and return its "items" list.
+
+    One retry: up to EA_ATTEMPTS tries, each with a EA_TIMEOUT_SEC timeout.
+    Retried: timeout, network error, non-200 status (httpx.HTTPError).
+    Not retried: broken JSON (an answer arrived; asking again will not fix it).
+    """
+    url = f"{EA_BASE_URL}/id/stations/{ea_code}/measures"
+    for attempt in range(1, EA_ATTEMPTS + 1):
+        try:
+            resp = httpx.get(url, timeout=EA_TIMEOUT_SEC)
+            resp.raise_for_status()                # 404 / 500 -> HTTPStatusError
+            break
+        except httpx.HTTPError as e:
+            print(f"[ea] {ea_code} attempt {attempt}/{EA_ATTEMPTS} failed: "
+                  f"{type(e).__name__}: {e}", file=sys.stderr)
+            if attempt == EA_ATTEMPTS:
+                raise EAUnavailable(f"{type(e).__name__}: {e}") from e
+    try:
+        data = resp.json()
+    except ValueError as e:                        # not JSON at all
+        raise EAUnavailable(f"bad JSON: {e}") from e
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise EAUnavailable("response has no 'items' list")
+    return items
+
+
+def _valid_time(text) -> bool:
+    """True for an ISO timestamp with a timezone, like "2026-11-30T15:45:00Z"."""
+    if not isinstance(text, str):
+        return False
+    try:
+        return datetime.fromisoformat(text).tzinfo is not None
+    except ValueError:
+        return False
+
+
+def _pick_level(items: list) -> dict:
+    """First water-level measure on our threshold scale with a usable reading.
+
+    A station can have several "level" measures (seen in real responses):
+    mASD and mAOD, "Stage" and "Downstream Stage", dead ones with unit "---".
+    Our thresholds are in mASD (metres above site datum), so only
+    level + Stage + mASD is accepted. latestReading can be a dict, null,
+    or a URL string; only a dict with a number and a time counts.
+    Nothing usable -> value None, which evaluate() reports as "unknown".
+    """
+    for m in items:
+        if not isinstance(m, dict):
+            continue
+        if (m.get("parameter"), m.get("qualifier"), m.get("unitName")) != ("level", "Stage", "mASD"):
+            continue
+        r = m.get("latestReading")
+        # type() not isinstance(): in Python True/False also count as int
+        if (isinstance(r, dict) and type(r.get("value")) in (int, float)
+                and _valid_time(r.get("dateTime"))):
+            return {"value_m": float(r["value"]), "measured_at": r["dateTime"]}
+    return {"value_m": None, "measured_at": None}
+
+
+# ── the two functions the rest of the code uses ───────────────
 def _read_latest(ea_code: str) -> dict:
-    """Return the latest reading: {"value_m": float | None, "measured_at": ISO str}."""
+    """Return the latest reading: {"value_m": float | None, "measured_at": ISO str | None}.
+    Live mode raises EAUnavailable if the API cannot be used."""
+    if config.DATA_SOURCE == "live":
+        return _pick_level(_fetch_measures(ea_code))
     return dict(_FAKE_READINGS[ea_code])
 
 
 def _now() -> datetime:
-    """Current time. Fixed in stage 1 so tests do not depend on the clock."""
+    """Current time: the real UTC clock in live mode, FAKE_NOW in fake mode."""
+    if config.DATA_SOURCE == "live":
+        return datetime.now(timezone.utc)
     return FAKE_NOW
 
 
@@ -78,14 +162,20 @@ def _assess(station_id: str) -> dict:
     """Read the latest value for a known station and attach its status."""
     s = STATIONS[station_id]
     reading = _read_latest(s["ea_code"])
-    measured_at = datetime.fromisoformat(reading["measured_at"])
+    # Live mode: no usable reading means no measurement time either.
+    # evaluate() checks value None first, so it never uses this time.
+    measured_at = None
+    age_min = None
+    if reading["measured_at"] is not None:
+        measured_at = datetime.fromisoformat(reading["measured_at"])
+        age_min = int((_now() - measured_at).total_seconds() // 60)
     return {
         "station_id": station_id,
         "name": s["name"],
         "river": s["river"],
         "level_m": reading["value_m"],
         "measured_at": reading["measured_at"],
-        "age_min": int((_now() - measured_at).total_seconds() // 60),
+        "age_min": age_min,
         "warning_m": s["warning_m"],
         "critical_m": s["critical_m"],
         "status": evaluate(reading["value_m"], measured_at,
@@ -153,8 +243,10 @@ def send_alert(station_id: str, reason: str) -> dict:
                 "hint": "Alerts are sent only for fresh warning/critical readings."}
 
     # 3. one alert per reading: key = station_id + reading time
+    # Live and fake alerts never mix: out/alerts/live/ vs out/alerts/fake/.
     stamp = check["measured_at"].replace(":", "").replace("-", "")
-    path = ALERTS_DIR / f"{station_id}_{stamp}.json"
+    folder = ALERTS_DIR / config.DATA_SOURCE
+    path = folder / f"{station_id}_{stamp}.json"
     if path.exists():
         return {"status": "already_sent", "alert_file": path.name}
 
@@ -165,7 +257,7 @@ def send_alert(station_id: str, reason: str) -> dict:
         return {"status": "declined_by_user"}
 
     # 5. side effect: stage 1 writes a JSON file instead of Telegram
-    ALERTS_DIR.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     record = {**check, "reason": reason, "sent_at": _now().isoformat()}
     path.write_text(json.dumps(record, ensure_ascii=False, indent=2),
                     encoding="utf-8")
@@ -236,8 +328,15 @@ def dispatch(name: str, args: dict) -> dict:
         inspect.signature(fn).bind(**args)
     except TypeError as e:
         return {"error": "bad_args", "detail": str(e)}
-    # 2. our bug: the tool itself raised; keep the agent alive but say so
+    # 2. EA API down (live mode only): not our bug, say what happened.
+    #    send_alert also ends here, so no alert goes out without fresh data.
+    # 3. our bug: the tool itself raised; keep the agent alive but say so
     try:
         return fn(**args)
+    except EAUnavailable as e:
+        print(f"[ea] {name}: ea_unavailable ({e})", file=sys.stderr)
+        return {"error": "ea_unavailable",
+                "hint": "The Environment Agency API is not reachable right now. "
+                        "Tell the user there is no fresh reading; do not guess a level."}
     except Exception as e:
         return {"error": "tool_crashed", "detail": f"{type(e).__name__}: {e}"}

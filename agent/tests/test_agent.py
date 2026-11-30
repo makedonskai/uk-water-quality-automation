@@ -41,7 +41,8 @@ def sid(query):
 
 
 def alert_files(folder):
-    return list(folder.glob("*.json")) if folder.exists() else []
+    """All alert files, including the fake/ and live/ subfolders."""
+    return list(folder.rglob("*.json")) if folder.exists() else []
 
 
 # ── fake Anthropic client (from the course template) ──────────

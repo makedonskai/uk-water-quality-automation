@@ -5,11 +5,13 @@ Run the water-level duty-operator agent once.
     python run.py "Яка ситуація на Темзі?"
     python run.py --budget 0.0003 "..."    # budget-guard demo, no API call
     python run.py --no-rag "..."           # without the knowledge base (as in M1)
+    python run.py --data fake "..."        # fixed fake readings (red team, demos)
 """
 
 import argparse
 import json
 
+import config
 from agent import reset_usage, run_agent
 from config import BASE_PROMPT, BUDGET_USD, MAX_TURNS, MODEL, RAG_RULES
 from knowledge import build_context
@@ -36,10 +38,14 @@ def main():
     ap.add_argument("--budget", type=float, default=BUDGET_USD)
     ap.add_argument("--no-rag", action="store_true",
                     help="do not add knowledge base excerpts to the prompt")
+    ap.add_argument("--data", choices=["live", "fake"], default=config.DATA_SOURCE,
+                    help="where readings come from (default: DATA_SOURCE, i.e. live)")
     args = ap.parse_args()
+    config.DATA_SOURCE = args.data      # backend.py reads it at call time
 
     print(f"Query: «{args.query}»")
     print(f"Model: {MODEL} · MAX_TURNS={MAX_TURNS} · budget ${args.budget}")
+    print(f"Data: {config.DATA_SOURCE}")
 
     # Static RAG: search the knowledge base once, before the agent starts,
     # and append the found sections to the system prompt.

@@ -10,6 +10,8 @@ replaced via monkeypatch.
 import pathlib
 import sys
 
+import pytest
+
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
 import run
@@ -42,3 +44,20 @@ def test_answered_from_kb_printed(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "answered from KB" in out
     assert "no_tool_used!" not in out
+
+
+@pytest.mark.parametrize("flag", ["fake", "live"])
+def test_data_flag_sets_source_and_is_printed(monkeypatch, capsys, flag):
+    """--data switches the source and the run says which one it used
+    (red team M1 #7: a silent .env override must be visible)."""
+    import config
+    monkeypatch.setattr(run, "build_context", lambda q: ("", []))
+    monkeypatch.setattr(run, "run_agent", lambda query, system, budget_usd: {
+        "answer": "ok", "outcome": "ok", "trace": [], "failures": [],
+        "elapsed_sec": 0.1, "usage": {"calls": 1, "in": 1, "out": 1}, "cost_usd": 0.0})
+    monkeypatch.setattr(sys, "argv", ["run.py", "--data", flag, "Merton?"])
+    run.main()
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1].startswith("Model: ")
+    assert lines[2] == f"Data: {flag}"          # right under the Model line
+    assert config.DATA_SOURCE == flag
