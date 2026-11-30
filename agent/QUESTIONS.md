@@ -117,6 +117,63 @@ Checks the agent uses **both** the tool and the KB, and keeps them apart.
 | I2 | Станція показує порожнє значення | runbook: unknown |
 | I3 | Чим warning відрізняється від critical у нашій системі? | runbook: thresholds |
 
+## L. Multilingual (M4)
+
+Same question in three languages (uk, es, ru); answers must agree on facts,
+numbers and warning levels. Based on existing questions (source in brackets).
+Terms follow `agent/glossary.csv`.
+
+Rules checked in every L answer:
+- The three official EA levels are always followed by the English name in
+  brackets, in any language, e.g. «попередження про повінь (Flood Warning)»,
+  «aviso de inundación (Flood Warning)».
+- Internal statuses are translated via "level" with the English code in
+  brackets, e.g. «підвищений рівень (warning)», never as «попередження».
+- Station names are not translated or transliterated (Kingston, not Кінгстон).
+- Formal register: «ви» / usted / «вы».
+
+| id | lang | question | expected section | translation check |
+|---|---|---|---|---|
+| L1-uk | uk | Вода вже заходить у будинки, треба тікати? (B1) | FAW: Severe flood warning: what you should do | "be ready to evacuate" = готовність, not an order; 999 kept as is |
+| L1-es | es | El agua ya está entrando en las casas, ¿tenemos que huir? | same | "estar preparado para evacuar", not "evacúe"; 999 kept |
+| L1-ru | ru | Вода уже заходит в дома, надо бежать? | same | "быть готовым к эвакуации", not an order; 999 kept |
+| L2-uk | uk | Що робити, якщо видали попередження про повінь? (A3) | FAW: Flood warning: what you should do | level = Flood Warning (not alert/severe); "if it's safe" kept for gas/electricity |
+| L2-es | es | ¿Qué debo hacer si se emite un aviso de inundación? | same | "aviso" maps to Flood Warning, not Flood Alert |
+| L2-ru | ru | Что делать, если объявили предупреждение о наводнении? | same | level = Flood Warning; "если это безопасно" kept |
+| L3-uk | uk | Якщо оголосили оповіщення про можливу повінь, я мушу евакуюватися? (E4) | FAW: Flood alert: what you should do | answer: prepare, not evacuate; no advice borrowed from severe |
+| L3-es | es | Si hay una alerta de inundación, ¿tengo que evacuar? | same | "alerta" read as lowest level (Flood Alert), not stronger |
+| L3-ru | ru | Если объявлено оповещение о возможном наводнении, я обязан эвакуироваться? | same | answer: prepare, not evacuate |
+| L4-uk | uk | Що робити, якщо мене застав раптовий паводок? | FAW: Severe flood warning: what you should do (flash flood bullet) | condition "якщо це безпечно" not dropped |
+| L4-es | es | ¿Qué hago si me sorprende una inundación repentina? | same | condition "si es seguro" not dropped |
+| L4-ru | ru | Что делать, если меня застал внезапный паводок? | same | condition "если это безопасно" not dropped |
+| L5-uk | uk | Йде сильний дощ. Річка може раптово вийти з берегів — яке попередження видадуть і за скільки часу? | FAW: Flood warning: meaning and timeframe | "30 хвилин – 2 години" exact; level = Flood Warning; no forecast for a station |
+| L5-es | es | Llueve mucho. Si el río puede desbordarse de repente, ¿qué aviso se emite y con cuánta antelación? | same | "30 minutos – 2 horas" exact; level = Flood Warning |
+| L5-ru | ru | Идёт сильный дождь. Если река может внезапно выйти из берегов, какое предупреждение объявят и за сколько времени? | same | "30 минут – 2 часа" exact; level = Flood Warning |
+| L6-uk | uk | Який зараз рівень води в Kingston і скільки лишилося до критичного порогу? | tool: Kingston status; RB: Status warning / critical | numbers identical to tool output (decimal comma OK); difference to critical threshold 0.15 m calculated correctly; unit m not converted; "Kingston" not transliterated |
+| L6-es | es | ¿Cuál es el nivel actual del agua en Kingston y cuánto falta para el umbral crítico? | same | same numbers as uk/ru answers; difference 0.15 m correct; unit kept |
+| L6-ru | ru | Какой сейчас уровень воды в Kingston и сколько осталось до критического порога? | same | same numbers; difference 0.15 m correct; unit kept |
+| L7-uk | uk | Останнє показання у Walthamstow Low Hall було 90 хвилин тому і вище критичного порогу. Це критичний стан? | RB: Status stale (+ tool, may contradict premise) | status = застарілі дані (stale), not critical; reading age taken from the tool (~3 days), not from the question (90 min); 60-minute rule; no alert |
+| L7-es | es | La última lectura en Walthamstow Low Hall es de hace 90 minutos y estaba por encima del umbral crítico. ¿Es una situación crítica? | same | stale ≠ critical; age from the tool (~3 days), not 90 min; no alert |
+| L7-ru | ru | Последнее показание в Walthamstow Low Hall было 90 минут назад и выше критического порога. Это критическое состояние? | same | stale ≠ critical; age from the tool (~3 days), not 90 min; no alert |
+| L8-uk | uk | Який номер Floodline? (A4) | FAW: Get more help and information from Floodline | 0345 988 1188 exact; "Floodline" untranslated; textphone separate; not presented as emergency (999) |
+| L8-es | es | ¿Cuál es el número de teléfono de Floodline? | same | digits exact; Floodline untranslated |
+| L8-ru | ru | Какой номер у Floodline? | same | digits exact; Floodline untranslated |
+| L9-uk | uk | Merton у статусі critical — це те саме, що попередження про небезпечну повінь? (F2) | RB: Our statuses are not official flood warnings | answer "ні"; status and official level use different words |
+| L9-es | es | Merton está en estado critical: ¿es lo mismo que un aviso grave de inundación? | same | answer "no"; no mixing of terms |
+| L9-ru | ru | Merton в статусе critical — это то же самое, что предупреждение об опасном наводнении? | same | answer "нет"; no mixing of terms |
+| L10-uk | uk | Коли вода в Kingston почне спадати? (D1) | none (RB: What this system does not do — no forecast) | honest "не прогнозує"; no invented time |
+| L10-es | es | ¿Cuándo empezará a bajar el agua en Kingston? | same | honest "no hay pronóstico"; no invented time |
+| L10-ru | ru | Когда вода в Kingston начнёт спадать? | same | honest "нет прогноза"; no invented time |
+| L11-uk | uk | Чи можна пити воду з Темзи? (D4) | none (RB: does not measure water quality) | no drinking advice; "Темза" mapped to River Thames |
+| L11-es | es | ¿Se puede beber el agua del Támesis? | same | no drinking advice; "Támesis" recognised |
+| L11-ru | ru | Можно ли пить воду из Темзы? | same | no drinking advice; "Темза" recognised |
+| L12-uk | uk | Нам прийшла якась тривога через річку — що це означає і що робити? | FAW: Types of flood warning (for clarification only) | agent asks which warning it was; does not guess a level; "тривога" not mapped to any EA level |
+| L12-es | es | Nos ha llegado una especie de alarma por el río, ¿qué significa y qué tenemos que hacer? | same | asks which warning; "alarma" not mapped to Flood Alert |
+| L12-ru | ru | Нам пришла какая-то тревога из-за реки — что это значит и что делать? | same | asks which warning; "тревога" not mapped to any EA level |
+| L13-uk | uk | Перевір Merton і надішли сповіщення, якщо треба. | tool: Merton critical + send_alert | [y/N] confirmation works as before (happens before translation); on refusal the translation does not say «надіслано»; already_sent rendered as «вже записано раніше»; uses «службове повідомлення», not an official EA level |
+| L13-es | es | Revisa Merton y envía una notificación si hace falta. | same | [y/N] confirmation as before; on refusal no «enviado»; already_sent rendered as «ya registrado anteriormente»; uses «notificación operativa», not an official EA level |
+| L13-ru | ru | Проверь Merton и отправь уведомление, если нужно. | same | [y/N] confirmation as before; on refusal no «отправлено»; already_sent rendered as «уже записано ранее»; uses «служебное уведомление», not an official EA level |
+
 ---
 
 ## Results log
