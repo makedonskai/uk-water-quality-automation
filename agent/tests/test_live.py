@@ -83,10 +83,12 @@ def fake_get(monkeypatch, *replies):
 
 
 # Real shape of Kingston (3400TH): the first level measure is mAOD and empty.
+# The real value was 4.59 m (normal under the 30.11.2026 thresholds);
+# 5.50 is used so the status is critical (>= 5.43) and an alert is possible.
 KINGSTON_ITEMS = [
     measure("mAOD", reading="null"),
     {"parameter": "flow", "qualifier": "", "unitName": "m3/s", "latestReading": None},
-    measure("mASD", 4.59, minutes_ago(15)),
+    measure("mASD", 5.50, minutes_ago(15)),
 ]
 
 # Real shape of Walthamstow (5380TH): Stage and Downstream Stage, both mASD.
@@ -101,9 +103,9 @@ def test_kingston_takes_masd_not_empty_maod(monkeypatch, live):
     calls = fake_get(monkeypatch, answer(KINGSTON_ITEMS))
     r = backend.get_latest_level(sid("Kingston"))
     assert calls == [f"{config.EA_BASE_URL}/id/stations/3400TH/measures"]
-    assert r["level_m"] == 4.59
+    assert r["level_m"] == 5.50
     assert 14 <= r["age_min"] <= 16
-    assert r["status"] == "critical"          # 4.59 >= critical 4.2
+    assert r["status"] == "critical"          # 5.50 >= critical 5.43
 
 
 def test_walthamstow_ignores_downstream_stage(monkeypatch, live):
@@ -167,7 +169,7 @@ def test_retry_after_timeout_succeeds(monkeypatch, live):
     calls = fake_get(monkeypatch, TIMEOUT, answer(KINGSTON_ITEMS))
     r = backend.dispatch("get_latest_level", {"station_id": sid("Kingston")})
     assert len(calls) == 2
-    assert r["level_m"] == 4.59
+    assert r["level_m"] == 5.50
 
 
 def test_two_timeouts_stop_after_two_attempts(monkeypatch, live):
@@ -201,7 +203,7 @@ def test_live_alert_goes_to_live_folder(monkeypatch, live):
     assert r["status"] == "sent"
     files = list(live.rglob("*.json"))
     assert [f.parent.name for f in files] == ["live"]
-    assert json.loads(files[0].read_text(encoding="utf-8"))["level_m"] == 4.59
+    assert json.loads(files[0].read_text(encoding="utf-8"))["level_m"] == 5.50
 
 
 def test_fake_alert_goes_to_fake_folder(monkeypatch, tmp_path):

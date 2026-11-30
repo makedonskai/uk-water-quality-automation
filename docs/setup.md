@@ -43,12 +43,12 @@ v
 +-- Output 2 (normal) -> (no action)
 Stations monitored
 Station ID Name River Warning Critical
-2200TH Reading Thames 7.0 m 7.3 m
-3400TH Kingston Thames 3.97 m 4.2 m
-5380TH Walthamstow Low Hall Lee 1.35 m 1.50 m
+2200TH Reading Thames 7.0 m 7.27 m
+3400TH Kingston Thames 5.15 m 5.43 m
+5380TH Walthamstow Low Hall Lee 1.35 m 1.77 m
 3404TH Sunbury Lock Thames 0.17 m 0.30 m
-4150TH Merton Wandle 0.38 m 0.60 m
-Threshold values are stored in data/reference/thresholds.csv and were derived from the EA API's stageScale (typical range high) and the public flood warning service.
+4150TH Merton Wandle 1.6 m 1.71 m
+Threshold values are stored in data/reference/thresholds.csv. Since 30 Nov 2026: warning = EA stageScale typicalRangeHigh, critical = midpoint of typicalRangeHigh and maxOnRecord (Sunbury Lock not updated yet). The n8n workflow 02-fetch-all-stations.json still has the old values and must be updated manually.
 
 How to run this yourself
 

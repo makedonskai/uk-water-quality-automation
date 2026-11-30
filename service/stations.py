@@ -11,17 +11,17 @@ from models import StationConfig
 logger = logging.getLogger(__name__)
 
 STATIONS: list[StationConfig] = [
-    StationConfig(id="2200TH", name="Reading", river="Thames", warning=7.0, critical=7.3),
-    StationConfig(id="3400TH", name="Kingston", river="Thames", warning=3.97, critical=4.2),
+    StationConfig(id="2200TH", name="Reading", river="Thames", warning=7.0, critical=7.27),
+    StationConfig(id="3400TH", name="Kingston", river="Thames", warning=5.15, critical=5.43),
     StationConfig(
         id="5380TH",
         name="Walthamstow Low Hall",
         river="Lee",
         warning=1.35,
-        critical=1.50,
+        critical=1.77,
     ),
     StationConfig(id="3404TH", name="Sunbury Lock", river="Thames", warning=0.17, critical=0.30),
-    StationConfig(id="4150TH", name="Merton", river="Wandle", warning=0.38, critical=0.60),
+    StationConfig(id="4150TH", name="Merton", river="Wandle", warning=1.6, critical=1.71),
 ]
 
 

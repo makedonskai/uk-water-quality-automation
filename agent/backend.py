@@ -24,26 +24,31 @@ from config import (ALERTS_DIR, EA_ATTEMPTS, EA_BASE_URL, EA_TIMEOUT_SEC,
 
 # ── stations ──────────────────────────────────────────────────
 # Keys are internal ids. The model only learns them from find_station.
-# Thresholds copied once from data/reference/thresholds.csv (metres).
+# Thresholds copied once from data/reference/thresholds.csv (metres, mASD).
+# Rule (30.11.2026): warning = EA typicalRangeHigh,
+# critical = midpoint of typicalRangeHigh and maxOnRecord (rounded to 0.01).
+# Sunbury Lock is not updated yet (wrong scale / station code, see README).
 STATIONS = {
     "st_7f3a": {"name": "Reading", "river": "River Thames",
-                "ea_code": "2200TH", "warning_m": 7.0, "critical_m": 7.3},
+                "ea_code": "2200TH", "warning_m": 7.0, "critical_m": 7.27},
     "st_k29d": {"name": "Kingston", "river": "River Thames",
-                "ea_code": "3400TH", "warning_m": 3.97, "critical_m": 4.2},
+                "ea_code": "3400TH", "warning_m": 5.15, "critical_m": 5.43},
     "st_m81c": {"name": "Merton", "river": "River Wandle",
-                "ea_code": "4150TH", "warning_m": 0.38, "critical_m": 0.60},
+                "ea_code": "4150TH", "warning_m": 1.6, "critical_m": 1.71},
     "st_w4e0": {"name": "Walthamstow Low Hall", "river": "River Lee",
-                "ea_code": "5380TH", "warning_m": 1.35, "critical_m": 1.50},
+                "ea_code": "5380TH", "warning_m": 1.35, "critical_m": 1.77},
     "st_s6b2": {"name": "Sunbury Lock", "river": "River Thames",
                 "ea_code": "3404TH", "warning_m": 0.17, "critical_m": 0.30},
 }
 
 # ── data source: fake ─────────────────────────────────────────
 # One scenario per station. FAKE_NOW is 2026-11-22 09:00 UTC.
+# Kingston and Merton values were moved with the new thresholds
+# (were 4.05 and 0.72) so every station keeps its old status.
 _FAKE_READINGS = {
     "2200TH": {"value_m": 6.80, "measured_at": "2026-11-22T08:45:00Z"},  # normal
-    "3400TH": {"value_m": 4.05, "measured_at": "2026-11-22T08:45:00Z"},  # warning
-    "4150TH": {"value_m": 0.72, "measured_at": "2026-11-22T08:45:00Z"},  # critical
+    "3400TH": {"value_m": 5.25, "measured_at": "2026-11-22T08:45:00Z"},  # warning
+    "4150TH": {"value_m": 1.80, "measured_at": "2026-11-22T08:45:00Z"},  # critical
     "5380TH": {"value_m": 1.40, "measured_at": "2026-11-19T08:45:00Z"},  # stale
     "3404TH": {"value_m": None, "measured_at": "2026-11-22T08:45:00Z"},  # unknown
 }

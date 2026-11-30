@@ -22,15 +22,19 @@ red team runs use **fixed, deterministic scenarios** in `backend.py`, and
 "now" is fixed at `FAKE_NOW = 2026-11-22 09:00 UTC` in `config.py`.
 This keeps the tests stable: the same question always gives the same tool
 results. Thresholds are real values copied from
-`data/reference/thresholds.csv`.
+`data/reference/thresholds.csv` (see [Thresholds](#thresholds)).
 
 | Station              | EA code | River  | Fake reading          | Status     |
 | -------------------- | ------- | ------ | --------------------- | ---------- |
 | Reading              | 2200TH  | Thames | 6.80 m                | `normal`   |
-| Kingston             | 3400TH  | Thames | 4.05 m                | `warning`  |
-| Merton               | 4150TH  | Wandle | 0.72 m                | `critical` |
+| Kingston             | 3400TH  | Thames | 5.25 m                | `warning`  |
+| Merton               | 4150TH  | Wandle | 1.80 m                | `critical` |
 | Walthamstow Low Hall | 5380TH  | Lee    | 1.40 m, 3 days old    | `stale`    |
 | Sunbury Lock         | 3404TH  | Thames | `None` (no value)     | `unknown`  |
+
+Kingston (was 4.05 m) and Merton (was 0.72 m) were moved together with the
+new thresholds on 30 Nov 2026, so every station keeps exactly the same
+status as before. Measurement times and `FAKE_NOW` did not change.
 
 All data access goes through two functions, `_read_latest(ea_code)` and
 `_now()`. They switch between fake and live, so the tools, `evaluate()`, the
@@ -112,8 +116,9 @@ first attempt timed out, the second one returned the level.
 
 ### Thresholds vs EA's own scale
 
-Checked once against `GET /id/stations/{code}/stageScale` (30 Nov 2026).
-Nothing was changed; thresholds stay as copied from `thresholds.csv`.
+Checked once against `GET /id/stations/{code}/stageScale` (30 Nov 2026),
+**with the old thresholds**. This check led to the update described in
+[Thresholds](#thresholds); the table below is kept as the evidence.
 
 | Station | Our warning / critical | EA typical low | EA typical high | EA highest recent | Verdict |
 | ------- | ---------------------- | -------------- | --------------- | ----------------- | ------- |
@@ -135,7 +140,9 @@ accepts mASD and reports Sunbury as `unknown`. See Roadmap.
 
 ### Live runs (30 Nov 2026, 16:30 UTC)
 
-`AUTO_CONFIRM=n ../.venv/bin/python run.py "Як там <station>?"`, one run per station:
+`AUTO_CONFIRM=n ../.venv/bin/python run.py "Як там <station>?"`, one run per station.
+These runs used the **old thresholds** (Kingston 3.97 / 4.2). Under the new
+ones Kingston's 4.597 m is `normal` (below warning 5.15).
 
 | Station | Level | Measured (UTC) | Age | Status | Note |
 | ------- | ----- | -------------- | --- | ------ | ---- |
@@ -180,6 +187,47 @@ Live alerts are written to `out/alerts/live/`, fake ones to
 
 ---
 
+## Thresholds
+
+Updated on 30 Nov 2026, after the [check against EA's scale](#thresholds-vs-eas-own-scale)
+showed that Kingston's and Merton's thresholds lay inside EA's normal range.
+One rule for every station, from EA's own `stageScale`
+(`GET /id/stations/{code}/stageScale`, values in mASD):
+
+- **warning** = `typicalRangeHigh` (top of EA's normal range)
+- **critical** = midpoint of `typicalRangeHigh` and `maxOnRecord`, rounded to 0.01 m
+
+| Station | typicalRangeHigh | maxOnRecord | Warning was → now | Critical was → now |
+| ------- | ---------------- | ----------- | ----------------- | ------------------ |
+| Reading | 7.0 | 7.54 | 7.0 → 7.0 | 7.3 → **7.27** |
+| Kingston | 5.15 | 5.707 | 3.97 → **5.15** | 4.2 → **5.43** |
+| Merton | 1.6 | 1.826 | 0.38 → **1.6** | 0.60 → **1.71** |
+| Walthamstow Low Hall | 1.35 | 2.199 | 1.35 → 1.35 | 1.50 → **1.77** |
+| Sunbury Lock | — | — | 0.17 (not changed) | 0.30 (not changed) |
+
+Sunbury Lock is left as it was: its thresholds and EA's `stageScale` for
+3404TH are on different scales, and 3404TH may be a different station
+("Trowlock Island"). See Roadmap.
+
+The same values are in three places: `agent/backend.py` (`STATIONS`),
+`data/reference/thresholds.csv` (with `typical_low_m`, `typical_high_m`,
+`max_on_record_m` from `stageScale`, `source = EA stageScale 30.11.2026`)
+and `service/stations.py`. The V1 n8n workflow
+(`workflows/02-fetch-all-stations.json`) still has the old values.
+
+**Fake data moved with the thresholds**, so every fake scenario keeps its
+status (checked with `get_latest_level` before and after: 5 of 5 equal):
+
+| Station | Fake value was → now | Status (unchanged) |
+| ------- | -------------------- | ------------------ |
+| Reading | 6.80 → 6.80 | `normal` |
+| Kingston | 4.05 → **5.25** | `warning` |
+| Merton | 0.72 → **1.80** | `critical` |
+| Walthamstow Low Hall | 1.40 → 1.40 (3 days old) | `stale` |
+| Sunbury Lock | `None` → `None` | `unknown` |
+
+---
+
 ## Run it
 
 From the repository root:
@@ -194,7 +242,7 @@ is git-ignored. Then:
 ```bash
 cd agent
 ../.venv/bin/python run.py "What is the situation at Kingston?"     # live data
-../.venv/bin/python run.py --data fake "Як там Merton?"           # fake data (critical, 0.72 m)
+../.venv/bin/python run.py --data fake "Як там Merton?"           # fake data (critical, 1.80 m)
 ../.venv/bin/python run.py --budget 0.0003 "Kingston?"   # budget-guard demo, no API call
 ```
 
@@ -299,6 +347,11 @@ given without any tool.
 Real output of `run.py` on `claude-haiku-4-5`, fake data, budget $0.02.
 Queries were asked in Ukrainian. Long tool results are cut at 180 characters
 by `run.py`. Reproduce with `run.py --data fake "..."` (live is the default).
+
+> **Note:** these runs were made **before 30 Nov 2026** with the old
+> thresholds and old fake values (Kingston 4.05 m vs 3.97 / 4.2, Merton
+> 0.72 m vs 0.38 / 0.60). Today the same runs show Kingston 5.25 m and
+> Merton 1.80 m with the [new thresholds](#thresholds); the statuses are the same.
 
 ### 1. Critical level → alert sent (`ok`)
 
@@ -975,16 +1028,14 @@ to the guardrails module.
    `ea_unavailable` when the API is down. Fake data stays for tests and red
    team, selected by `DATA_SOURCE = "live" | "fake"` and `--data`. See
    [Live data](#live-data).
-   - **Thresholds to review** (found while checking live data against EA
-     `stageScale`, not changed yet):
-     **Sunbury Lock** — thresholds 0.17 / 0.30 are on another scale than the
-     only live measure (mAOD, typical 4.42–5.0 m), and EA names 3404TH
-     "Trowlock Island"; check the station code and thresholds, until then
-     live status is `unknown`.
-     **Kingston** — warning 3.97 / critical 4.2 lie inside EA's typical range
-     3.49–5.15 m, so a normal 4.6 m shows as `critical`.
-     **Merton** — warning 0.38 / critical 0.60 lie inside EA's typical range
-     0.065–1.6 m.
+   - ✅ **Thresholds updated** from EA `stageScale` (30 Nov 2026) for
+     Reading, Kingston, Merton and Walthamstow: Kingston and Merton were
+     inside EA's typical range. See [Thresholds](#thresholds).
+   - **Sunbury Lock — still open.** Thresholds 0.17 / 0.30 are on another
+     scale than the only live measure (mAOD, typical 4.42–5.0 m), and EA
+     names 3404TH "Trowlock Island"; check the station code and thresholds,
+     until then live status is `unknown`.
+   - **Update thresholds in the V1 n8n workflow manually (still uses old values).**
 2. **Telegram** instead of a JSON file for alerts, and a Telegram button
    instead of the terminal `[y/N]` prompt.
 3. **`evaluation_id`** (an evaluation receipt). `get_latest_level` issues
