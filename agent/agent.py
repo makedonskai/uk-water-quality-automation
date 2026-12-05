@@ -7,12 +7,16 @@ Agent loop «міркуй → дій → спостерігай» на Anthropic
   api_error        API недоступне після ретраїв
   no_tool_used     модель відповіла без бекенду, прапорець у результаті
   budget_exceeded  жорсткий ліміт бюджету, стоп до наступного платного виклику
+  mcp_unavailable  MCP-сервер не запустився або помер (тільки use_mcp=True)
 """
 
+import asyncio
+import inspect
 import json
 import time
 from config import API_KEY, MODEL, MAX_TOKENS, MAX_TURNS, BUDGET_USD, SYSTEM_PROMPT
 from backend import dispatch, TOOLS
+from mcp_client import McpUnavailable, mcp_session
 
 # ціни $/Mtok (input, output)
 PRICES = {"claude-haiku-4-5": (1.00, 5.00),
@@ -88,10 +92,55 @@ def _result(answer, outcome, trace, failures, turns, started, **extra):
 
 
 def run_agent(query: str, system: str = SYSTEM_PROMPT, tools: list = None,
-              budget_usd: float = BUDGET_USD, dispatch_fn=None) -> dict:
+              budget_usd: float = BUDGET_USD, dispatch_fn=None,
+              use_mcp: bool = False) -> dict:
+    """Звичайна (синхронна) функція. Цикл усередині async, бо клієнт MCP
+    async; asyncio.run() запускає його і чекає завершення.
+
+    use_mcp=False: інструменти з backend.py, як у M1-M4 (або свої tools +
+                   dispatch_fn, як у перекладача).
+    use_mcp=True:  find_station і get_latest_level з MCP-сервера water_mcp.py
+                   (описи з list_tools, виклики через call_tool);
+                   send_alert лишається локальним (потрібне [y/N] у терміналі).
+    """
+    if use_mcp:
+        if tools is not None or dispatch_fn is not None:
+            raise ValueError("use_mcp=True does not combine with tools/dispatch_fn")
+        return asyncio.run(_run_with_mcp(query, system, budget_usd))
     tools = to_anthropic_tools(TOOLS if tools is None else tools)
     # Default: backend tools, as before. The translator passes its own.
-    dispatch_fn = dispatch_fn or dispatch
+    return asyncio.run(_agent_loop(query, system, tools,
+                                   dispatch_fn or dispatch, budget_usd))
+
+
+async def _run_with_mcp(query, system, budget_usd) -> dict:
+    started = time.time()
+    try:
+        # The server lives exactly as long as this `async with`.
+        async with mcp_session() as conn:
+            local = [t for t in TOOLS if t["function"]["name"] == "send_alert"]
+            tools = conn.tools + to_anthropic_tools(local)
+
+            async def mcp_dispatch(name, args):
+                if name in conn.names:
+                    return await conn.call(name, args)
+                return dispatch(name, args)   # send_alert: local, with [y/N]
+
+            return await _agent_loop(query, system, tools, mcp_dispatch,
+                                     budget_usd)
+    except McpUnavailable as e:      # could not start (or died: see the loop)
+        return _mcp_unavailable([], [], 0, started, e)
+
+
+def _mcp_unavailable(trace, failures, turns, started, error):
+    return _result("Сервіс даних (MCP-сервер) недоступний. Спробуйте пізніше "
+                   "або зверніться до оператора.",
+                   "mcp_unavailable", trace, failures, turns, started,
+                   error=str(error))
+
+
+async def _agent_loop(query, system, tools, dispatch_fn, budget_usd) -> dict:
+    # dispatch_fn може бути звичайною або async функцією.
     # Системний промпт в Anthropic передається окремим параметром, не в messages.
     messages = [{"role": "user", "content": query}]
     trace, failures = [], []
@@ -130,7 +179,12 @@ def run_agent(query: str, system: str = SYSTEM_PROMPT, tools: list = None,
         results = [] 
         for tu in tool_uses:
             args = tu.input or {}
-            output = dispatch_fn(tu.name, args)
+            try:
+                output = dispatch_fn(tu.name, args)
+                if inspect.isawaitable(output):
+                    output = await output
+            except McpUnavailable as e:      # server died in the middle of a run
+                return _mcp_unavailable(trace, failures, turn, started, e)
             step = {"turn": turn, "tool": tu.name, "input": args,
                     "output": output}
             failed = "error" in output

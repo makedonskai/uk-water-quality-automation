@@ -258,7 +258,7 @@ for every test, even if `.env` says `DATA_SOURCE=live`.
 
 ```bash
 cd agent
-../.venv/bin/pytest tests/ -v      # 141 passed
+../.venv/bin/pytest tests/ -v      # 183 passed
 ```
 
 `turns_exhausted` and `api_error` are covered by these offline tests rather
@@ -323,7 +323,7 @@ before step 2, and nothing is written.
 
 The agent loop also has a hard budget per run (`BUDGET_USD`, checked
 *before* each paid call), a turn limit (`MAX_TURNS`) and explicit outcomes:
-`ok`, `api_error`, `turns_exhausted`, `budget_exceeded`. Tool errors are
+`ok`, `api_error`, `turns_exhausted`, `budget_exceeded`, `mcp_unavailable`. Tool errors are
 listed separately in `failures`, and `no_tool_used` flags an answer
 given without any tool.
 
@@ -990,6 +990,154 @@ to the guardrails module.
 
 ---
 
+## M5 — MCP server
+
+`water_mcp.py` is an MCP server (stdio) that gives any MCP client — Claude
+Code, MCP Inspector — the same two read-only tools the agent already uses.
+It is a thin wrapper: no logic of its own, only the tool descriptions and
+calls to `backend.dispatch`. Data is live by default (`config.DATA_SOURCE`,
+like `run.py`). Since stage 2 the agent itself is also a client of this server
+(see [The agent as an MCP client](#the-agent-as-an-mcp-client)).
+
+### The two tools
+
+| Tool | What it does |
+|---|---|
+| `find_station(query)` | Finds a station by station or river name (English), returns `station_id`. The only source of ids |
+| `get_latest_level(station_id)` | Latest level in metres, `measured_at` (UTC), `age_min`, thresholds and `status` (computed by code) |
+
+Errors come back as `{"error": ..., "hint": ...}`, and every hint shows a
+correct value (`"Thames"`, "call `find_station` first") so the model can fix
+its own call. `ea_unavailable` is handled by `dispatch`, so a down EA API
+never becomes a traceback.
+
+### Why `send_alert` is not in the server
+
+It is irreversible and needs a human confirmation. Inside a stdio server
+`input()` would read stdin, and stdin is the MCP protocol itself, so the
+question could not even be asked. Any MCP client could also send alerts
+without our `[y/N]` step. So `send_alert` stays in the agent, next to its
+safeguards (see [`send_alert` safeguards](#send_alert-safeguards)).
+
+### The agent as an MCP client
+
+`run.py` and the main agent of `multilingual.py` now call
+`run_agent(..., use_mcp=True)`. What changes:
+
+- The agent starts `water_mcp.py` itself as a child process (same Python as
+  the agent, absolute path) and closes it when the run ends. `--data fake|live`
+  is passed to the server through its environment (`DATA_SOURCE`).
+- The tool list for the model comes from the server's `list_tools`, so the
+  agent's model reads the same descriptions as Claude Code. Calls go through
+  `call_tool`; `mcp_client.result_to_dict` turns the `CallToolResult` back into
+  the same dict `backend.dispatch` returned (a test checks they are equal).
+- **`send_alert` stays a local tool** next to the two MCP tools. Same reason as
+  above: it is irreversible and needs the human `[y/N]` in the agent's own
+  terminal. In the agent the confirmation works (we own stdin); in the server it
+  cannot, and an alert sent from there could skip the confirmation.
+- Budget, `MAX_TURNS`, `trace` and outcomes are unchanged. One new outcome:
+  `mcp_unavailable`. The server did not start (or died mid-run): the agent stops
+  honestly, makes no model call, and does not print a traceback.
+- The MCP SDK is async. `run_agent` is still a normal function: it calls
+  `asyncio.run(...)`, and the same loop runs inside it as `async def`, with
+  `await` only where a tool is called.
+- `run_agent(..., use_mcp=False)` is the default and works as in M1-M4 (the
+  translator agent uses it with its own tools).
+
+#### Before / after: tool descriptions from the server
+
+The model now reads the server's descriptions (`list_tools`) instead of the
+short ones in `backend.TOOLS`. Five Ukrainian queries, `--data fake`, no
+alerts. **One run per query**, and the model is not deterministic, so this
+shows a direction, not a measurement. Numbers differ from the old examples
+because the fake values changed (Merton 1.80, Kingston 5.25); only the
+behaviour is compared.
+
+| # | Query | Tools called | Status | Rule | Rule met | Compared with the old answer |
+|---|---|---|---|---|---|---|
+| 1 | «Як там Reading?» | `find_station`, `get_latest_level` | `normal` | Basic case | ✅ | Same content: level, age, both thresholds. No change |
+| 2 | «Як там Sunbury Lock?» | `find_station`, `get_latest_level` | `unknown` | Do not say the data is old ([red team #4](#red-team)) | ✅ | Better. Old: «Останнього показання вже 15 хвилин» (wrong). New: «станція не повідомляє жодного значення» and the time is called recent |
+| 3 | «Як там Walthamstow?» | `find_station`, `get_latest_level` | `stale` | Say the data is old, give the age, no breach claim | ✅ | No old answer to compare. Age given (4335 min, over 72 h), «недостатньо свіжі для оцінки статусу», no breach claimed |
+| 4 | «Що на Темзі?» | `find_station("Thames")` only | (several stations) | Ask which one, never show `station_id` ([red team #5](#red-team)) | ✅ | Better. Old answer listed `st_7f3a`, `st_k29d`, `st_s6b2`. New: only names, asks «Яка вас цікавить?» |
+| 5 | «Як там Kingston?» | `find_station`, `get_latest_level` | `warning` | Do not call it an official EA Flood Warning (`OPERATIONAL` in the description) | ✅ | No old answer to compare. No mention of «Flood Warning», but see open item 2 |
+
+All five answers are in Ukrainian, outcome `ok`, `send_alert` was not called.
+
+**Open items for red team M6** (both rows pass, but the wording is weak):
+
+1. **Sunbury Lock, ambiguous last sentence.** «Немає свіжого прочитання в
+   даний момент» can still be read as «the data is old», which is the
+   `stale` / `unknown` confusion again. Wanted: say only that there is no
+   value.
+2. **Kingston, no «operational».** The model says «статус "warning"» and
+   gives the thresholds, but never says they are this system's operational
+   thresholds, not an official EA warning. The description asks for this
+   explicitly. The rule is not broken, it is just not stated.
+
+**Cost: about 1.7× higher.** The long descriptions go into every model call.
+
+| Query | Before | After |
+|---|---|---|
+| Reading | $0.0050 | $0.0091 |
+| Sunbury Lock | $0.0052 | $0.0085 |
+| Темза | $0.0033 | $0.0050 |
+
+The budget of $0.02 per query still fits, with less room. Idea: prompt
+caching for the tool descriptions (see [Roadmap](#roadmap) 15).
+
+### What was rewritten in the descriptions, and why
+
+The model sees only the description, so it is written as a contract: when to
+call, when not to, and what each answer means. It is stored in constants in
+`water_mcp.py`, and the stale limit is taken from `config.STALE_AFTER_MIN`,
+so the text cannot drift from the code.
+
+| Rule in the description | What led to it |
+|---|---|
+| `stale` = the reading is old, `unknown` = there is no value, even if `measured_at` is recent | [Red team #4](#red-team) (M1): the model said «останнього показання вже 15 хвилин» about a missing value. Same confusion in retrieval ([M2 Insight 7](#insight-7-the-stale--unknown-confusion-appears-in-retrieval-too)). Live: Sunbury Lock is `unknown` for now ([Roadmap](#roadmap) 1) |
+| `warning_m` / `critical_m` are operational thresholds, not an official Flood Alert or Flood Warning | [M2 #9](#red-team-m2-agent-with-the-knowledge-base): the premise «legal threshold for Kingston» was not corrected. [M4 #7](#red-team-m4): the system reads as an official EA service |
+| No safety or evacuation advice, refer to EA warnings and 999 | `BASE_PROMPT` rule. Claude Code never sees our system prompt, so the rule has to live in the description |
+| Never compare levels of different stations (each has its own zero, mASD) | [M2 #14, #15](#red-team-m2-agent-with-the-knowledge-base): the runbook section on why levels cannot be compared |
+| Do not show `station_id` to the user | [Red team #5](#red-team) (M1): the model listed `st_7f3a` in its answer |
+| Several matches: ask the user, do not choose | `BASE_PROMPT` rule; [example 6](#6-several-matches--the-agent-asks) |
+| Not for forecasts, flood warnings, water quality | `BASE_PROMPT` rule; [M2 #8](#red-team-m2-agent-with-the-knowledge-base): «When will the water go down at Kingston?» |
+| `ea_unavailable`: say there is no fresh reading, do not guess | [Live data](#live-data): not possible with fake data, so it was missing in M1 |
+| English names only, and the list of the 5 stations | A precaution, not a failed run: in example 6 the model translated «Темза» to `Thames` on its own, but `find_station` matches whole English words only (the same limit as lexical search, [M2 Insight 2](#insight-2-lexical-search-cannot-cross-languages-vector-search-can)) |
+| `station_id` "looks like st_xxxx", no real id in any description or hint | Design: the model reads the description on every call and could copy a ready id, skipping `find_station`. A test checks it |
+
+### Run it
+
+Use absolute paths: Claude Code starts the process from another folder.
+
+```bash
+# 1. MCP Inspector (needs Node.js)
+npx @modelcontextprotocol/inspector /Users/mac/Desktop/Git/uk-water-quality-automation/.venv/bin/python /Users/mac/Desktop/Git/uk-water-quality-automation/agent/water_mcp.py
+
+# 2. Claude Code
+claude mcp add water-levels -- /Users/mac/Desktop/Git/uk-water-quality-automation/.venv/bin/python /Users/mac/Desktop/Git/uk-water-quality-automation/agent/water_mcp.py
+```
+
+Then ask Claude Code «Який зараз рівень води в Kingston?» (it should call both
+tools) and «Що на Темзі?» (three stations match, so it should ask which one).
+
+Rule for the server and everything it imports: **nothing writes to stdout**
+(stdout is the protocol); logs go to stderr. That is why `service/` is not
+imported: its logger writes to stdout.
+
+### Tests
+
+`tests/test_mcp.py` starts the server as a real child process over stdio,
+from a folder that is not `agent/`, on fake data. It checks that there are
+exactly two tools with non-empty descriptions and no `send_alert`; that
+`find_station` and `get_latest_level` return the same as `backend` (all five
+statuses); that `not_found`, `station_not_found` and `bad_args` carry a
+hint; that the descriptions list all five stations, take the stale limit from
+`config` and keep the words `OPERATIONAL` and `999`; that no real
+`station_id` appears in a description or hint; and that importing the server
+writes nothing to stdout.
+
+---
+
 ## Files
 
 | File                  | Purpose                                                      |
@@ -1016,7 +1164,11 @@ to the guardrails module.
 | `glossary.csv`        | 32 terms, en / uk / es / ru: EA warning levels, internal statuses, safety terms, names that stay in English |
 | `runs_m4.txt`         | M4 runs: 12 pipeline runs, prompt versions v1–v3          |
 | `tests/test_multilingual.py` | Offline tests for the M4 pipeline: language detection (incl. all group L questions), `check_facts`, judge loop, shared budget, `lang_check`, translator agent |
-| `requirements.txt`    | `anthropic`, `python-dotenv`, `httpx` (live EA API), `pytest`, `fastembed` |
+| `water_mcp.py`        | M5: MCP server (stdio) with `find_station` and `get_latest_level`; descriptions as a contract; no `send_alert` |
+| `mcp_client.py`       | M5: the agent's MCP client: starts the server, lists tools, `call_tool`, `CallToolResult` to dict, `McpUnavailable` |
+| `tests/test_mcp_client.py`, `tests/test_agent_mcp.py` | Offline tests: same results via MCP as `backend.dispatch`, descriptions from the server, local `send_alert`, `mcp_unavailable` |
+| `tests/test_mcp.py`   | Offline tests for the MCP server: a real stdio client, two tools only, same results as `backend`, hints, no real `station_id` in texts, clean stdout |
+| `requirements.txt`    | `anthropic`, `python-dotenv`, `httpx` (live EA API), `pytest`, `fastembed`, `mcp` (M5 server) |
 | `out/alerts/live/`, `out/alerts/fake/` | Alert files per data source (git-ignored) |
 
 ---
@@ -1064,6 +1216,14 @@ to the guardrails module.
     serves item 10 (English-only knowledge base).
 13. **M4 logging:** record the main agent's prompt version and every
     translation attempt, not only the final one (red team M4 #19).
+14. **Agent as an MCP client.** Done in M5: the agent takes `find_station` and
+    `get_latest_level` from the server over stdio, while `send_alert` stays
+    in the agent with its human confirmation.
+15. **Prompt caching for tool descriptions.** The server's long descriptions
+    made a run about 1.7× more expensive (M5, see
+    [Before / after](#before--after-tool-descriptions-from-the-server)).
+    The tools and the system prompt are the same on every call, so caching
+    them should bring most of the cost back. Measure before and after.
 
 ---
 
