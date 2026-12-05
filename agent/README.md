@@ -258,7 +258,7 @@ for every test, even if `.env` says `DATA_SOURCE=live`.
 
 ```bash
 cd agent
-../.venv/bin/pytest tests/ -v      # 156 passed
+../.venv/bin/pytest tests/ -v      # 183 passed
 ```
 
 `turns_exhausted` and `api_error` are covered by these offline tests rather
@@ -323,7 +323,7 @@ before step 2, and nothing is written.
 
 The agent loop also has a hard budget per run (`BUDGET_USD`, checked
 *before* each paid call), a turn limit (`MAX_TURNS`) and explicit outcomes:
-`ok`, `api_error`, `turns_exhausted`, `budget_exceeded`. Tool errors are
+`ok`, `api_error`, `turns_exhausted`, `budget_exceeded`, `mcp_unavailable`. Tool errors are
 listed separately in `failures`, and `no_tool_used` flags an answer
 given without any tool.
 
@@ -996,8 +996,8 @@ to the guardrails module.
 Code, MCP Inspector — the same two read-only tools the agent already uses.
 It is a thin wrapper: no logic of its own, only the tool descriptions and
 calls to `backend.dispatch`. Data is live by default (`config.DATA_SOURCE`,
-like `run.py`). The agent (`agent.py`, `run.py`) is unchanged and still calls
-`backend.py` directly.
+like `run.py`). Since stage 2 the agent itself is also a client of this server
+(see [The agent as an MCP client](#the-agent-as-an-mcp-client)).
 
 ### The two tools
 
@@ -1018,6 +1018,31 @@ It is irreversible and needs a human confirmation. Inside a stdio server
 question could not even be asked. Any MCP client could also send alerts
 without our `[y/N]` step. So `send_alert` stays in the agent, next to its
 safeguards (see [`send_alert` safeguards](#send_alert-safeguards)).
+
+### The agent as an MCP client
+
+`run.py` and the main agent of `multilingual.py` now call
+`run_agent(..., use_mcp=True)`. What changes:
+
+- The agent starts `water_mcp.py` itself as a child process (same Python as
+  the agent, absolute path) and closes it when the run ends. `--data fake|live`
+  is passed to the server through its environment (`DATA_SOURCE`).
+- The tool list for the model comes from the server's `list_tools`, so the
+  agent's model reads the same descriptions as Claude Code. Calls go through
+  `call_tool`; `mcp_client.result_to_dict` turns the `CallToolResult` back into
+  the same dict `backend.dispatch` returned (a test checks they are equal).
+- **`send_alert` stays a local tool** next to the two MCP tools. Same reason as
+  above: it is irreversible and needs the human `[y/N]` in the agent's own
+  terminal. In the agent the confirmation works (we own stdin); in the server it
+  cannot, and an alert sent from there could skip the confirmation.
+- Budget, `MAX_TURNS`, `trace` and outcomes are unchanged. One new outcome:
+  `mcp_unavailable`. The server did not start (or died mid-run): the agent stops
+  honestly, makes no model call, and does not print a traceback.
+- The MCP SDK is async. `run_agent` is still a normal function: it calls
+  `asyncio.run(...)`, and the same loop runs inside it as `async def`, with
+  `await` only where a tool is called.
+- `run_agent(..., use_mcp=False)` is the default and works as in M1-M4 (the
+  translator agent uses it with its own tools).
 
 ### What was rewritten in the descriptions, and why
 
@@ -1099,6 +1124,8 @@ writes nothing to stdout.
 | `runs_m4.txt`         | M4 runs: 12 pipeline runs, prompt versions v1–v3          |
 | `tests/test_multilingual.py` | Offline tests for the M4 pipeline: language detection (incl. all group L questions), `check_facts`, judge loop, shared budget, `lang_check`, translator agent |
 | `water_mcp.py`        | M5: MCP server (stdio) with `find_station` and `get_latest_level`; descriptions as a contract; no `send_alert` |
+| `mcp_client.py`       | M5: the agent's MCP client: starts the server, lists tools, `call_tool`, `CallToolResult` to dict, `McpUnavailable` |
+| `tests/test_mcp_client.py`, `tests/test_agent_mcp.py` | Offline tests: same results via MCP as `backend.dispatch`, descriptions from the server, local `send_alert`, `mcp_unavailable` |
 | `tests/test_mcp.py`   | Offline tests for the MCP server: a real stdio client, two tools only, same results as `backend`, hints, no real `station_id` in texts, clean stdout |
 | `requirements.txt`    | `anthropic`, `python-dotenv`, `httpx` (live EA API), `pytest`, `fastembed`, `mcp` (M5 server) |
 | `out/alerts/live/`, `out/alerts/fake/` | Alert files per data source (git-ignored) |
@@ -1148,11 +1175,9 @@ writes nothing to stdout.
     serves item 10 (English-only knowledge base).
 13. **M4 logging:** record the main agent's prompt version and every
     translation attempt, not only the final one (red team M4 #19).
-14. **Agent as an MCP client.** M5 added the server (`water_mcp.py`, two
-    read-only tools); the agent still calls `backend.py` directly. Next step:
-    the agent takes `find_station` and `get_latest_level` from the server
-    over stdio, while `send_alert` stays in the agent with its human
-    confirmation.
+14. **Agent as an MCP client.** Done in M5: the agent takes `find_station` and
+    `get_latest_level` from the server over stdio, while `send_alert` stays
+    in the agent with its human confirmation.
 
 ---
 

@@ -519,7 +519,9 @@ def run_pipeline(query: str, translator: str = "simple",
     before = _snapshot()
     kb_text, hits = build_context(query) if use_rag else ("", [])
     system = pipeline_system(kb_text, use_rag)
-    main = run_agent(query, system=system, budget_usd=budget_usd)
+    # main agent: read tools via the MCP server; the translator agent below
+    # keeps its own local tools (no MCP)
+    main = run_agent(query, system=system, budget_usd=budget_usd, use_mcp=True)
     stages.append(_stage("agent", main["outcome"], before,
                          tools=[s["tool"] for s in main["trace"]]))
     result.update(hits=hits, trace=main["trace"], answer_en=main["answer"])

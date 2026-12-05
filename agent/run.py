@@ -46,6 +46,7 @@ def main():
     print(f"Query: «{args.query}»")
     print(f"Model: {MODEL} · MAX_TURNS={MAX_TURNS} · budget ${args.budget}")
     print(f"Data: {config.DATA_SOURCE}")
+    print("Tools: find_station, get_latest_level via MCP (water_mcp.py); send_alert local")
 
     # Static RAG: search the knowledge base once, before the agent starts,
     # and append the found sections to the system prompt.
@@ -64,7 +65,9 @@ def main():
     print("─" * 70)
 
     reset_usage()
-    result = run_agent(args.query, system=system, budget_usd=args.budget)
+    # find_station / get_latest_level come from water_mcp.py (started by the agent)
+    result = run_agent(args.query, system=system, budget_usd=args.budget,
+                       use_mcp=True)
 
     # each tool call: ✓ worked, ✗ returned an error
     for step in result["trace"]:

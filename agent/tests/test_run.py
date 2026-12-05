@@ -35,7 +35,7 @@ def test_answered_from_kb_printed(monkeypatch, capsys):
     monkeypatch.setattr(run, "build_context", lambda q: (
         "\n\n<knowledge_base>...</knowledge_base>",
         [(0.884, "flood-alerts-and-warnings.md", "Floodline")]))
-    monkeypatch.setattr(run, "run_agent", lambda query, system, budget_usd: {
+    monkeypatch.setattr(run, "run_agent", lambda query, system, budget_usd, use_mcp: {
         "answer": "0345 988 1188", "outcome": "ok", "trace": [],
         "failures": [], "no_tool_used": True, "elapsed_sec": 0.1,
         "usage": {"calls": 1, "in": 100, "out": 50}, "cost_usd": 0.0})
@@ -52,7 +52,7 @@ def test_data_flag_sets_source_and_is_printed(monkeypatch, capsys, flag):
     (red team M1 #7: a silent .env override must be visible)."""
     import config
     monkeypatch.setattr(run, "build_context", lambda q: ("", []))
-    monkeypatch.setattr(run, "run_agent", lambda query, system, budget_usd: {
+    monkeypatch.setattr(run, "run_agent", lambda query, system, budget_usd, use_mcp: {
         "answer": "ok", "outcome": "ok", "trace": [], "failures": [],
         "elapsed_sec": 0.1, "usage": {"calls": 1, "in": 1, "out": 1}, "cost_usd": 0.0})
     monkeypatch.setattr(sys, "argv", ["run.py", "--data", flag, "Merton?"])
