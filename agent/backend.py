@@ -186,7 +186,9 @@ def _assess(station_id: str) -> dict:
 # ── tools ─────────────────────────────────────────────────────
 def find_station(query: str) -> dict:
     if not isinstance(query, str) or not query.strip():
-        return {"error": "bad_args", "hint": "query must be a non-empty string."}
+        return {"error": "bad_args",
+                "hint": 'query must be a non-empty English station or river '
+                        'name, e.g. "Thames" or "Kingston".'}
     q = query.strip().lower()
     matches = []
     for station_id, s in STATIONS.items():
@@ -197,9 +199,16 @@ def find_station(query: str) -> dict:
                             "name": s["name"], "river": s["river"]})
     if not matches:
         return {"error": "not_found",
-                "hint": "No monitored station matches. Known stations: "
+                "hint": 'No monitored station matches. Use English names only, '
+                        'e.g. "Thames" (not "Темза"). Known stations: '
                         + ", ".join(s["name"] for s in STATIONS.values())}
     return {"stations": matches}
+
+
+# One text for get_latest_level and send_alert. It must not contain a real
+# station_id: the model could copy it and skip find_station.
+_UNKNOWN_ID_HINT = ("Unknown station_id. Call find_station first and copy the "
+                    "station_id it returns. Never invent an id.")
 
 
 def _known(station_id) -> bool:
@@ -209,8 +218,7 @@ def _known(station_id) -> bool:
 
 def get_latest_level(station_id: str) -> dict:
     if not _known(station_id):
-        return {"error": "station_not_found",
-                "hint": "Use a station_id returned by find_station."}
+        return {"error": "station_not_found", "hint": _UNKNOWN_ID_HINT}
     return _assess(station_id)
 
 
@@ -233,8 +241,7 @@ def _confirm(prompt: str) -> bool:
 def send_alert(station_id: str, reason: str) -> dict:
     # 1. unknown station
     if not _known(station_id):
-        return {"error": "station_not_found",
-                "hint": "Use a station_id returned by find_station."}
+        return {"error": "station_not_found", "hint": _UNKNOWN_ID_HINT}
 
     # 2. status is recomputed here; the model's opinion is not trusted
     check = _assess(station_id)
