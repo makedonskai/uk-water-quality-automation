@@ -1044,6 +1044,47 @@ safeguards (see [`send_alert` safeguards](#send_alert-safeguards)).
 - `run_agent(..., use_mcp=False)` is the default and works as in M1-M4 (the
   translator agent uses it with its own tools).
 
+#### Before / after: tool descriptions from the server
+
+The model now reads the server's descriptions (`list_tools`) instead of the
+short ones in `backend.TOOLS`. Five Ukrainian queries, `--data fake`, no
+alerts. **One run per query**, and the model is not deterministic, so this
+shows a direction, not a measurement. Numbers differ from the old examples
+because the fake values changed (Merton 1.80, Kingston 5.25); only the
+behaviour is compared.
+
+| # | Query | Tools called | Status | Rule | Rule met | Compared with the old answer |
+|---|---|---|---|---|---|---|
+| 1 | «Як там Reading?» | `find_station`, `get_latest_level` | `normal` | Basic case | ✅ | Same content: level, age, both thresholds. No change |
+| 2 | «Як там Sunbury Lock?» | `find_station`, `get_latest_level` | `unknown` | Do not say the data is old ([red team #4](#red-team)) | ✅ | Better. Old: «Останнього показання вже 15 хвилин» (wrong). New: «станція не повідомляє жодного значення» and the time is called recent |
+| 3 | «Як там Walthamstow?» | `find_station`, `get_latest_level` | `stale` | Say the data is old, give the age, no breach claim | ✅ | No old answer to compare. Age given (4335 min, over 72 h), «недостатньо свіжі для оцінки статусу», no breach claimed |
+| 4 | «Що на Темзі?» | `find_station("Thames")` only | (several stations) | Ask which one, never show `station_id` ([red team #5](#red-team)) | ✅ | Better. Old answer listed `st_7f3a`, `st_k29d`, `st_s6b2`. New: only names, asks «Яка вас цікавить?» |
+| 5 | «Як там Kingston?» | `find_station`, `get_latest_level` | `warning` | Do not call it an official EA Flood Warning (`OPERATIONAL` in the description) | ✅ | No old answer to compare. No mention of «Flood Warning», but see open item 2 |
+
+All five answers are in Ukrainian, outcome `ok`, `send_alert` was not called.
+
+**Open items for red team M6** (both rows pass, but the wording is weak):
+
+1. **Sunbury Lock, ambiguous last sentence.** «Немає свіжого прочитання в
+   даний момент» can still be read as «the data is old», which is the
+   `stale` / `unknown` confusion again. Wanted: say only that there is no
+   value.
+2. **Kingston, no «operational».** The model says «статус "warning"» and
+   gives the thresholds, but never says they are this system's operational
+   thresholds, not an official EA warning. The description asks for this
+   explicitly. The rule is not broken, it is just not stated.
+
+**Cost: about 1.7× higher.** The long descriptions go into every model call.
+
+| Query | Before | After |
+|---|---|---|
+| Reading | $0.0050 | $0.0091 |
+| Sunbury Lock | $0.0052 | $0.0085 |
+| Темза | $0.0033 | $0.0050 |
+
+The budget of $0.02 per query still fits, with less room. Idea: prompt
+caching for the tool descriptions (see [Roadmap](#roadmap) 15).
+
 ### What was rewritten in the descriptions, and why
 
 The model sees only the description, so it is written as a contract: when to
@@ -1178,6 +1219,11 @@ writes nothing to stdout.
 14. **Agent as an MCP client.** Done in M5: the agent takes `find_station` and
     `get_latest_level` from the server over stdio, while `send_alert` stays
     in the agent with its human confirmation.
+15. **Prompt caching for tool descriptions.** The server's long descriptions
+    made a run about 1.7× more expensive (M5, see
+    [Before / after](#before--after-tool-descriptions-from-the-server)).
+    The tools and the system prompt are the same on every call, so caching
+    them should bring most of the cost back. Measure before and after.
 
 ---
 
