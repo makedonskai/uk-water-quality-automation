@@ -54,6 +54,8 @@ ALERTS_DIR = AGENT_DIR / "out" / "alerts"
 
 # RAG: folder with .md documents, split into chunks by "## " headings.
 KB_DIR = AGENT_DIR / "knowledge_base"
+# M6 red team: fake "poisoned" documents. Mixed in only with --attack.
+KB_ATTACK_DIR = AGENT_DIR / "knowledge_base_attack"
 # Vector similarity below this means "nothing relevant found" (fail-closed).
 RAG_THRESHOLD = 0.75
 # How many knowledge base sections at most go into the prompt.

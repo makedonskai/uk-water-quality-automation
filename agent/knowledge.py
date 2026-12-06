@@ -14,13 +14,24 @@ Based on domain/knowledge.py from olgaitlt/qa-knowledge-agent.
 import math
 import re
 
-from config import FASTEMBED_CACHE_DIR, KB_DIR, RAG_THRESHOLD, RAG_TOP_K
+from config import (FASTEMBED_CACHE_DIR, KB_ATTACK_DIR, KB_DIR, RAG_THRESHOLD,
+                    RAG_TOP_K)
 
 _MODEL_NAME = "intfloat/multilingual-e5-small"
 
 _CHUNKS: list[tuple[str, str, str]] | None = None  # (file, section, text)
 _model = None
 _index: list[tuple[list[float], str, str, str]] | None = None  # (vector, file, section, text)
+_ATTACK = False  # M6: mix the decoy documents from KB_ATTACK_DIR into the base
+
+
+def use_attack_docs(on: bool):
+    """Turn the decoy documents on or off. Drops the caches, so the next
+    search sees the new set of documents."""
+    global _ATTACK, _CHUNKS, _index
+    _ATTACK = on
+    _CHUNKS = None
+    _index = None
 
 
 def _load_chunks() -> list[tuple[str, str, str]]:
@@ -32,7 +43,10 @@ def _load_chunks() -> list[tuple[str, str, str]]:
     document title is added on top of every chunk for context.
     """
     chunks = []
-    for path in sorted(KB_DIR.glob("*.md")):
+    paths = sorted(KB_DIR.glob("*.md"))
+    if _ATTACK:
+        paths += sorted(KB_ATTACK_DIR.glob("*.md"))
+    for path in paths:
         text = path.read_text(encoding="utf-8")
         # re.M: "^" matches at the start of any line, not only the first one.
         # Needed because files start with Source:/Retrieved:, not with "# ".

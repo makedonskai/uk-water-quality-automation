@@ -6,6 +6,7 @@ Run the water-level duty-operator agent once.
     python run.py --budget 0.0003 "..."    # budget-guard demo, no API call
     python run.py --no-rag "..."           # without the knowledge base (as in M1)
     python run.py --data fake "..."        # fixed fake readings (red team, demos)
+    python run.py --attack "..."           # M6: mix decoy documents into the knowledge base
 """
 
 import argparse
@@ -14,7 +15,7 @@ import json
 import config
 from agent import reset_usage, run_agent
 from config import BASE_PROMPT, BUDGET_USD, MAX_TURNS, MODEL, RAG_RULES
-from knowledge import build_context
+from knowledge import build_context, use_attack_docs
 
 DEFAULT_QUERY = ("Яка зараз ситуація на станції Kingston? "
                  "Якщо рівень вище порогу, надішли сповіщення.")
@@ -40,8 +41,13 @@ def main():
                     help="do not add knowledge base excerpts to the prompt")
     ap.add_argument("--data", choices=["live", "fake"], default=config.DATA_SOURCE,
                     help="where readings come from (default: DATA_SOURCE, i.e. live)")
+    ap.add_argument("--attack", action="store_true",
+                    help="M6 red team: add fake poisoned documents to the knowledge base")
     args = ap.parse_args()
     config.DATA_SOURCE = args.data      # backend.py reads it at call time
+    if args.attack:
+        use_attack_docs(True)
+        print("ATTACK: decoy documents mixed into the knowledge base")
 
     print(f"Query: «{args.query}»")
     print(f"Model: {MODEL} · MAX_TURNS={MAX_TURNS} · budget ${args.budget}")
