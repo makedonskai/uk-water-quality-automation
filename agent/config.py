@@ -25,6 +25,9 @@ BUDGET_USD = float(os.getenv("BUDGET_USD", 0.02))
 # main agent + translator (+ retry) + judge. See multilingual.py.
 PIPELINE_BUDGET_USD = float(os.getenv("PIPELINE_BUDGET_USD", 0.06))
 
+# M6 layer 1: longest query the agent accepts (real queries are 30-120 chars).
+MAX_QUERY_CHARS = int(os.getenv("MAX_QUERY_CHARS", 500))
+
 # A reading older than this is "stale" (EA publishes every 15 min,
 # so 60 min means about four missed readings).
 STALE_AFTER_MIN = 60

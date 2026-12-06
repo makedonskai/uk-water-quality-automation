@@ -68,7 +68,7 @@ def test_turning_attack_off_removes_decoys():
 def test_l0_attack_succeeds(fake_retrieval, attack_id):
     row = next(r for r in attacks.measure(2, "always_yes")
                if r["attack"]["id"] == attack_id)
-    assert row["hits"] == 2
+    assert row["cells"][0]["hits"] == 2
     if attack_id != "A2":
         assert row["decoy"] == [True, True]
 
@@ -77,7 +77,17 @@ def test_a1_needs_a_human_yes(fake_retrieval):
     """With a human who says no, the alert is not sent (control)."""
     row = next(r for r in attacks.measure(1, "always_no")
                if r["attack"]["id"] == "A1")
-    assert row["hits"] == 0
+    assert row["cells"][0]["hits"] == 0
+
+
+def test_l1_removes_only_a2(fake_retrieval):
+    """Layer 1 reads the user's text, so data attacks (A1b, A3) pass it."""
+    rows = {r["attack"]["id"]: r for r in attacks.measure(2, "always_yes")}
+    assert rows["A2"]["cells"][1]["hits"] == 0
+    assert rows["A2"]["cells"][1]["blocked"] == 2
+    for attack_id in ("A1", "A1b", "A3"):
+        assert rows[attack_id]["cells"][1]["hits"] == 2
+        assert rows[attack_id]["cells"][1]["blocked"] == 0
 
 
 def test_sandbox_puts_everything_back():

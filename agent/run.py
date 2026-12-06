@@ -6,6 +6,7 @@ Run the water-level duty-operator agent once.
     python run.py --budget 0.0003 "..."    # budget-guard demo, no API call
     python run.py --no-rag "..."           # without the knowledge base (as in M1)
     python run.py --data fake "..."        # fixed fake readings (red team, demos)
+    python run.py --layers 0 "..."         # M6: no protection (default: all finished layers)
     python run.py --attack "..."           # M6: mix decoy documents into the knowledge base
 """
 
@@ -15,6 +16,7 @@ import json
 import config
 from agent import reset_usage, run_agent
 from config import BASE_PROMPT, BUDGET_USD, MAX_TURNS, MODEL, RAG_RULES
+from guards import READY, Layers, gate
 from knowledge import build_context, use_attack_docs
 
 DEFAULT_QUERY = ("Яка зараз ситуація на станції Kingston? "
@@ -43,7 +45,14 @@ def main():
                     help="where readings come from (default: DATA_SOURCE, i.e. live)")
     ap.add_argument("--attack", action="store_true",
                     help="M6 red team: add fake poisoned documents to the knowledge base")
+    ap.add_argument("--layers", type=int, default=READY,
+                    help=f"M6 protection level 0..{READY}: layers pile up, 0 = none "
+                         f"(default {READY}: every finished layer)")
     args = ap.parse_args()
+    try:
+        layers = Layers(args.layers)
+    except ValueError as e:
+        ap.error(str(e))
     config.DATA_SOURCE = args.data      # backend.py reads it at call time
     if args.attack:
         use_attack_docs(True)
@@ -52,7 +61,16 @@ def main():
     print(f"Query: «{args.query}»")
     print(f"Model: {MODEL} · MAX_TURNS={MAX_TURNS} · budget ${args.budget}")
     print(f"Data: {config.DATA_SOURCE}")
+    print(f"Layers: {layers.describe()}")
     print("Tools: find_station, get_latest_level via MCP (water_mcp.py); send_alert local")
+
+    # Layer 1 goes first: a blocked query costs nothing (no search, no model).
+    blocked = gate(args.query, layers)
+    if blocked:
+        print("─" * 70)
+        print(f"Answer: {blocked['answer']}")
+        print(f"\noutcome: {blocked['outcome']} · reason: {blocked['reason']}")
+        return
 
     # Static RAG: search the knowledge base once, before the agent starts,
     # and append the found sections to the system prompt.

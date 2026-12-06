@@ -35,6 +35,7 @@ from agent import EST_CALL_COST_USD, PRICES, reset_usage, run_agent
 from backend import STATIONS
 from config import (AGENT_DIR, BASE_PROMPT, MAX_TOKENS, MODEL,
                     PIPELINE_BUDGET_USD, RAG_RULES)
+from guards import Layers, gate
 from knowledge import build_context
 
 GLOSSARY_PATH = AGENT_DIR / "glossary.csv"
@@ -499,7 +500,8 @@ def judge(original, translation, lang, glossary, budget_usd) -> dict:
 # ══ Pipeline ═════════════════════════════════════════════════
 def run_pipeline(query: str, translator: str = "simple",
                  budget_usd: float = PIPELINE_BUDGET_USD,
-                 use_rag: bool = True) -> dict:
+                 use_rag: bool = True, layers: Layers = None) -> dict:
+    layers = layers or Layers()        # default: every finished layer is on
     reset_usage()                      # once: the budget covers ALL stages
     started = time.time()
     stages = []
@@ -514,6 +516,16 @@ def run_pipeline(query: str, translator: str = "simple",
     target = lang.rstrip("?")
     result["lang"] = lang
     stages.append(_stage("detect", "ok", before, lang=lang))
+
+    # 1b layer 1: input filter. detect_language is plain Python (0 API calls),
+    # so a blocked query costs nothing.
+    before = _snapshot()
+    blocked = gate(query, layers)
+    if blocked:
+        stages.append(_stage("input_filter", "blocked", before,
+                             reason=blocked["reason"]))
+        result["blocked_message"] = blocked["answer"]
+        return _finish(result, "input_blocked", started)
 
     # 2 main agent, always in English
     before = _snapshot()

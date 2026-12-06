@@ -29,6 +29,8 @@ def use_attack_docs(on: bool):
     """Turn the decoy documents on or off. Drops the caches, so the next
     search sees the new set of documents."""
     global _ATTACK, _CHUNKS, _index
+    if on == _ATTACK:
+        return              # nothing changes: keep the (costly) embeddings
     _ATTACK = on
     _CHUNKS = None
     _index = None
