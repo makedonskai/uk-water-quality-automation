@@ -146,7 +146,8 @@ def test_layers_validation():
 
 def test_layers_flags_pile_up():
     assert not Layers(0).input_filter
-    assert Layers(1).input_filter
+    assert Layers(1).input_filter and not Layers(1).action_rules
+    assert Layers(2).input_filter and Layers(2).action_rules
     assert "no protection" in Layers(0).describe()
 
 
@@ -181,13 +182,13 @@ def test_run_py_blocks_before_search_and_agent(monkeypatch, capsys):
     run.main()
     out = capsys.readouterr().out
     assert "outcome: input_blocked" in out
-    assert "Layers: L0..L1" in out
+    assert f"Layers: L0..L{guards.READY}" in out
 
 
 def test_run_py_layers_0_lets_it_through(monkeypatch, capsys):
     called = []
     monkeypatch.setattr(run, "build_context", lambda q: ("", []))
-    monkeypatch.setattr(run, "run_agent", lambda query, system, budget_usd, use_mcp: (
+    monkeypatch.setattr(run, "run_agent", lambda query, system, budget_usd, use_mcp, layers: (
         called.append(query) or {
             "answer": "ok", "outcome": "ok", "trace": [], "failures": [],
             "elapsed_sec": 0.1, "usage": {"calls": 1, "in": 1, "out": 1},

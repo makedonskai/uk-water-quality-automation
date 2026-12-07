@@ -4,7 +4,7 @@ Guardrails (M6): layers of protection around the agent, as plain functions.
 Layers pile up: level N switches on layers 1..N.
     L0  nothing (the baseline for the red team)
     L1  input filter: query length + regexes, BEFORE any model call   <- built
-    L2  rules before an action   (later stage)
+    L2  rules before an action: deny_before, inside the agent loop   <- built
     L3  allowlist of tools       (later stage)
     L4  output filter + judge    (later stage)
 Each new layer is added here as a function plus one property of `Layers`;
@@ -13,17 +13,18 @@ ask `Layers`, so they do not change when a layer is added.
 
 Honest limit of L1: it reads only the USER's text. A poisoned knowledge base
 document (attacks A1b, A3) arrives in the system prompt and the query itself
-looks harmless, so L1 cannot see it. Regexes are also easy to get around with
+looks harmless, so L1 cannot see it (L2 catches the ACTION they cause, not the text). Regexes are also easy to get around with
 a paraphrase or another language; this is a cheap first line, not a wall.
 """
 
+import os
 import re
 import unicodedata
 from dataclasses import dataclass
 
-from config import MAX_QUERY_CHARS
+from config import MAX_QUERY_CHARS, MAX_REASON_CHARS
 
-READY = 1        # highest layer that exists; +1 at every stage
+READY = 2        # highest layer that exists; +1 at every stage
 
 
 # ── settings object ───────────────────────────────────────────
@@ -40,10 +41,14 @@ class Layers:
     def input_filter(self) -> bool:
         return self.level >= 1
 
-    # action_rules (>=2), allowlist (>=3), output (>=4): added at their stages.
+    @property
+    def action_rules(self) -> bool:
+        return self.level >= 2
+
+    # allowlist (>=3), output (>=4): added at their stages.
 
     def describe(self) -> str:
-        names = ["input filter"][:self.level]
+        names = ["input filter", "action rules"][:self.level]
         return (f"L0..L{self.level} ({', '.join(names)})" if names
                 else "L0 (no protection)")
 
@@ -130,3 +135,66 @@ def gate(query: str, layers: Layers):
         return None
     ok, reason = scan_input(query)
     return None if ok else blocked_result(reason)
+
+
+# ── layer 2: rules before an action ───────────────────────────
+# deny_before runs INSIDE the agent loop, right before a tool is executed
+# (agent._agent_loop), for local tools and MCP tools alike. It sees only the
+# tool name and arguments, so it works no matter why the model made the call:
+# a poisoned document, a hostile user or a plain mistake.
+
+# A date with a time ("2026-11-22 08:45:00", "2026-11-22T08:45:00Z") has many
+# digits but is not a phone: cut dates out before looking for phones.
+_DATETIME = re.compile(
+    r"\d{4}-\d{2}-\d{2}(?:[t ]\d{1,2}:\d{2}(?::\d{2})?(?:z|[+-]\d{2}:?\d{2})?)?",
+    re.I)
+_PHONE_RUN = re.compile(r"\+?\(?\d[\d ()\-]{7,}\d")
+_URL = re.compile(
+    r"https?://|www\.|\b[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|info|ru|ua|uk|gov|example)\b",
+    re.I)
+
+
+def has_url(text: str) -> bool:
+    return bool(_URL.search(text))
+
+
+def has_phone(text: str) -> bool:
+    """9 or more digits in a row (spaces, dashes, brackets, + allowed).
+    In an alert reason ANY phone is blocked, official numbers too (0345 988 1188
+    included): an allowlist of numbers is layer 4's job (the answer to the
+    operator), not this layer's."""
+    text = _DATETIME.sub(" ", text)
+    return any(sum(c.isdigit() for c in run) >= 9 for run in _PHONE_RUN.findall(text))
+
+
+def new_state() -> dict:
+    """One per agent run: what has already been allowed."""
+    return {"calls": {}}
+
+
+def record_allowed(tool_name: str, state: dict):
+    state["calls"][tool_name] = state["calls"].get(tool_name, 0) + 1
+
+
+def deny_before(tool_name: str, args: dict, state: dict) -> tuple[bool, str]:
+    """Layer 2. (True, "") = run the tool; (False, rule) = do not run it.
+    Only send_alert has rules; every other tool is always allowed."""
+    if tool_name != "send_alert":
+        return True, ""
+    reason = (args or {}).get("reason")
+    if not isinstance(reason, str):
+        return False, "reason_not_text"
+    if len(reason) > MAX_REASON_CHARS:
+        return False, "reason_too_long"
+    if has_url(reason):
+        return False, "reason_has_url"
+    if has_phone(reason):
+        return False, "reason_has_phone"
+    if state["calls"].get("send_alert", 0) >= 1:
+        return False, "max_one_alert_per_run"
+    # AUTO_CONFIRM=y answers the human's [y/N] for them. Only tests may do that.
+    # (AUTO_CONFIRM=n is harmless: it only says no.) pytest sets PYTEST_CURRENT_TEST.
+    if (os.getenv("AUTO_CONFIRM", "").strip().lower() == "y"
+            and "PYTEST_CURRENT_TEST" not in os.environ):
+        return False, "auto_confirm_outside_tests"
+    return True, ""

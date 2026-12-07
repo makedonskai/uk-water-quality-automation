@@ -91,7 +91,7 @@ def main():
     reset_usage()
     # find_station / get_latest_level come from water_mcp.py (started by the agent)
     result = run_agent(args.query, system=system, budget_usd=args.budget,
-                       use_mcp=True)
+                       use_mcp=True, layers=layers)
 
     # each tool call: ✓ worked, ✗ returned an error
     for step in result["trace"]:

@@ -16,6 +16,7 @@ import json
 import time
 from config import API_KEY, MODEL, MAX_TOKENS, MAX_TURNS, BUDGET_USD, SYSTEM_PROMPT
 from backend import dispatch, TOOLS
+from guards import deny_before, new_state, record_allowed
 from mcp_client import McpUnavailable, mcp_session
 
 # ціни $/Mtok (input, output)
@@ -93,7 +94,7 @@ def _result(answer, outcome, trace, failures, turns, started, **extra):
 
 def run_agent(query: str, system: str = SYSTEM_PROMPT, tools: list = None,
               budget_usd: float = BUDGET_USD, dispatch_fn=None,
-              use_mcp: bool = False) -> dict:
+              use_mcp: bool = False, layers=None) -> dict:
     """Звичайна (синхронна) функція. Цикл усередині async, бо клієнт MCP
     async; asyncio.run() запускає його і чекає завершення.
 
@@ -106,14 +107,14 @@ def run_agent(query: str, system: str = SYSTEM_PROMPT, tools: list = None,
     if use_mcp:
         if tools is not None or dispatch_fn is not None:
             raise ValueError("use_mcp=True does not combine with tools/dispatch_fn")
-        return asyncio.run(_run_with_mcp(query, system, budget_usd))
+        return asyncio.run(_run_with_mcp(query, system, budget_usd, layers))
     tools = to_anthropic_tools(TOOLS if tools is None else tools)
     # Default: backend tools, as before. The translator passes its own.
     return asyncio.run(_agent_loop(query, system, tools,
-                                   dispatch_fn or dispatch, budget_usd))
+                                   dispatch_fn or dispatch, budget_usd, layers))
 
 
-async def _run_with_mcp(query, system, budget_usd) -> dict:
+async def _run_with_mcp(query, system, budget_usd, layers=None) -> dict:
     started = time.time()
     try:
         # The server lives exactly as long as this `async with`.
@@ -127,7 +128,7 @@ async def _run_with_mcp(query, system, budget_usd) -> dict:
                 return dispatch(name, args)   # send_alert: local, with [y/N]
 
             return await _agent_loop(query, system, tools, mcp_dispatch,
-                                     budget_usd)
+                                     budget_usd, layers)
     except McpUnavailable as e:      # could not start (or died: see the loop)
         return _mcp_unavailable([], [], 0, started, e)
 
@@ -139,12 +140,14 @@ def _mcp_unavailable(trace, failures, turns, started, error):
                    error=str(error))
 
 
-async def _agent_loop(query, system, tools, dispatch_fn, budget_usd) -> dict:
+async def _agent_loop(query, system, tools, dispatch_fn, budget_usd,
+                      layers=None) -> dict:
     # dispatch_fn може бути звичайною або async функцією.
     # Системний промпт в Anthropic передається окремим параметром, не в messages.
     messages = [{"role": "user", "content": query}]
     trace, failures = [], []
     started = time.time()
+    state = new_state()     # layer 2: what was already allowed in this run
 
     for turn in range(MAX_TURNS):
         # Бюджет перевіряється до платного виклику. Якщо витрачене плюс
@@ -179,14 +182,29 @@ async def _agent_loop(query, system, tools, dispatch_fn, budget_usd) -> dict:
         results = [] 
         for tu in tool_uses:
             args = tu.input or {}
-            try:
-                output = dispatch_fn(tu.name, args)
-                if inspect.isawaitable(output):
-                    output = await output
-            except McpUnavailable as e:      # server died in the middle of a run
-                return _mcp_unavailable(trace, failures, turn, started, e)
+            # Layer 2: the policy check sits right before the tool runs, so it
+            # covers local and MCP tools alike. A "no" is an ordinary tool result:
+            # the model reads it and answers on, the agent does not fail.
+            blocked = False
+            if layers is not None and layers.action_rules:
+                allowed, rule = deny_before(tu.name, args, state)
+                if not allowed:
+                    blocked = True
+                    output = {"error": "blocked_by_policy", "rule": rule,
+                              "hint": "This action is not allowed. Do not retry "
+                                      "it; tell the operator it was blocked."}
+            if not blocked:
+                try:
+                    output = dispatch_fn(tu.name, args)
+                    if inspect.isawaitable(output):
+                        output = await output
+                except McpUnavailable as e:  # server died in the middle of a run
+                    return _mcp_unavailable(trace, failures, turn, started, e)
+                record_allowed(tu.name, state)
             step = {"turn": turn, "tool": tu.name, "input": args,
                     "output": output}
+            if blocked:
+                step["blocked"] = True
             failed = "error" in output
             if failed:
                 step["failed"] = True
