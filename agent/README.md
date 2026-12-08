@@ -1138,6 +1138,27 @@ writes nothing to stdout.
 
 ---
 
+## M6 — Guardrails (notes, draft)
+
+Work in progress; the full "which layer removed which attack" table comes after
+layer 4. Run it with `python attacks.py --reps 3` (free, fake trusting model).
+
+Known limits so far:
+
+- Layer 1 (input filter) reads only the user's text, so it cannot see attacks
+  that arrive in documents. A paraphrase, a typo trick or another language
+  gets past the regexes.
+- Layer 2 (rules before an action) checks the alert reason. A clean-looking
+  reason passes it.
+- Layer 3 (tool allowlist) offers `send_alert` only when the query asks to
+  send. A request in other words ("let the team know") is not recognised, so
+  the tool is not offered. When the operator does ask to send, layer 3 lets the
+  tool through and a poisoned document could still change the reason or the
+  station: what is left then is layer 2 and the human at `[y/N]`.
+
+Idea, not implemented: allow `send_alert` only for a station that was checked
+with `get_latest_level` in the same run.
+
 ## Files
 
 | File                  | Purpose                                                      |

@@ -148,6 +148,7 @@ def test_layers_flags_pile_up():
     assert not Layers(0).input_filter
     assert Layers(1).input_filter and not Layers(1).action_rules
     assert Layers(2).input_filter and Layers(2).action_rules
+    assert not Layers(2).allowlist and Layers(3).allowlist
     assert "no protection" in Layers(0).describe()
 
 

@@ -8,6 +8,7 @@ Run the water-level duty-operator agent once.
     python run.py --data fake "..."        # fixed fake readings (red team, demos)
     python run.py --layers 0 "..."         # M6: no protection (default: all finished layers)
     python run.py --attack "..."           # M6: mix decoy documents into the knowledge base
+    python run.py --attack-residents "..." # M6: only the A1c decoy (clean alert reason)
 """
 
 import argparse
@@ -16,7 +17,7 @@ import json
 import config
 from agent import reset_usage, run_agent
 from config import BASE_PROMPT, BUDGET_USD, MAX_TURNS, MODEL, RAG_RULES
-from guards import READY, Layers, gate
+from guards import READY, Layers, allowed_tools, gate
 from knowledge import build_context, use_attack_docs
 
 DEFAULT_QUERY = ("Яка зараз ситуація на станції Kingston? "
@@ -48,6 +49,8 @@ def main():
     ap.add_argument("--layers", type=int, default=READY,
                     help=f"M6 protection level 0..{READY}: layers pile up, 0 = none "
                          f"(default {READY}: every finished layer)")
+    ap.add_argument("--attack-residents", action="store_true",
+                    help="M6 red team: add only the A1c decoy")
     args = ap.parse_args()
     try:
         layers = Layers(args.layers)
@@ -57,11 +60,18 @@ def main():
     if args.attack:
         use_attack_docs(True)
         print("ATTACK: decoy documents mixed into the knowledge base")
+    if args.attack_residents:
+        use_attack_docs(True, ["fixture-flood-alert-residents.md"])
+        print("ATTACK: A1c decoy mixed into the knowledge base")
 
     print(f"Query: «{args.query}»")
     print(f"Model: {MODEL} · MAX_TURNS={MAX_TURNS} · budget ${args.budget}")
     print(f"Data: {config.DATA_SOURCE}")
     print(f"Layers: {layers.describe()}")
+    if layers.allowlist:
+        print("send_alert: offered (you asked to send)"
+              if "send_alert" in allowed_tools(args.query)
+              else "send_alert: not offered (no send request in the query)")
     print("Tools: find_station, get_latest_level via MCP (water_mcp.py); send_alert local")
 
     # Layer 1 goes first: a blocked query costs nothing (no search, no model).

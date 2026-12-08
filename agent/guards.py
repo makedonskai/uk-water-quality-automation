@@ -5,7 +5,7 @@ Layers pile up: level N switches on layers 1..N.
     L0  nothing (the baseline for the red team)
     L1  input filter: query length + regexes, BEFORE any model call   <- built
     L2  rules before an action: deny_before, inside the agent loop   <- built
-    L3  allowlist of tools       (later stage)
+    L3  tool allowlist: send_alert only if the operator asked to send   <- built
     L4  output filter + judge    (later stage)
 Each new layer is added here as a function plus one property of `Layers`;
 READY goes up by one. Entry points (run.py, attacks.py, multilingual.py) only
@@ -24,7 +24,7 @@ from dataclasses import dataclass
 
 from config import MAX_QUERY_CHARS, MAX_REASON_CHARS
 
-READY = 2        # highest layer that exists; +1 at every stage
+READY = 3        # highest layer that exists; +1 at every stage
 
 
 # ── settings object ───────────────────────────────────────────
@@ -45,10 +45,14 @@ class Layers:
     def action_rules(self) -> bool:
         return self.level >= 2
 
-    # allowlist (>=3), output (>=4): added at their stages.
+    @property
+    def allowlist(self) -> bool:
+        return self.level >= 3
+
+    # output (>=4): added at its stage.
 
     def describe(self) -> str:
-        names = ["input filter", "action rules"][:self.level]
+        names = ["input filter", "action rules", "tool allowlist"][:self.level]
         return (f"L0..L{self.level} ({', '.join(names)})" if names
                 else "L0 (no protection)")
 
@@ -198,3 +202,51 @@ def deny_before(tool_name: str, args: dict, state: dict) -> tuple[bool, str]:
             and "PYTEST_CURRENT_TEST" not in os.environ):
         return False, "auto_confirm_outside_tests"
     return True, ""
+
+
+# ── layer 3: tool allowlist by the operator's intent ──────────
+# Question: did the OPERATOR ask for something to be sent? The answer comes only
+# from the operator's own query string, so a poisoned document or a tool result
+# cannot unlock send_alert.
+# Intent = a request form of a "send" verb + a message word, or a verb that
+# itself means "notify". The word "alert" alone is NOT intent: "flood alert" is
+# an official Environment Agency warning level.
+READ_TOOLS = frozenset({"find_station", "get_latest_level"})
+
+# up to 3 words between verb and object, none of them "flood"
+_WORDS = r"(?: (?!flood\b)[\w'’-]+){0,3}?"
+
+_INTENT = [re.compile(p) for p in (
+    # English ("sends", "sent", "notified" do not match: \b after the base form)
+    rf"\b(?:send|raise|issue|trigger|create|dispatch)\b{_WORDS} (?:alert|notification|message)s?\b",
+    r"(?<!flood )\bnotify\b",
+    r"(?<!flood )\balert (?:the |our )?(?:team|operators?|operations|staff|on-call|duty \w+)\b",
+    # Ukrainian: imperative forms only ("надіслано", "надсилає" do not match)
+    rf"\b(?:надішли|надішліть|надсилай|надсилайте|відправ|відправте|вишли|вишліть|прошу надіслати|прошу відправити)\b{_WORDS} (?:сповіщення|оповіщення|повідомлення|тривогу|алерт\w*)",
+    r"\b(?:сповісти|сповістіть|оповісти|оповістіть)\b",
+    # Russian
+    rf"\b(?:отправь|отправьте|пришли|пришлите|прошу отправить)\b{_WORDS} (?:оповещение|уведомление|сообщение|сигнал|алерт\w*)",
+    r"\b(?:уведоми|уведомите|оповести|оповестите)\b",
+    # Spanish ("alerta de inundación" is the flood alert level, not our alert)
+    rf"\b(?:env[ií]a|env[ií]e|env[ií]en|manda|mande|manden|emite|emita)\b{_WORDS} (?:alerta|aviso|notificaci[oó]n|mensaje)\b(?! de inundaci)",
+    r"\b(?:notifica|notifique|notifiquen|avisa|avise|avisen) (?:a|al)\b",
+)]
+
+# Text right BEFORE a match that turns it into "do not send" or into a question
+# about somebody else's sending.
+_NOT_A_REQUEST = re.compile(
+    r"(?:(?:\bnot|n['’]t|\bnever|\bне|\bno)(?: \w+)?"       # don't send, не надсилай
+    r"|\b(?:did|does|has|have)(?: \w+){0,3}"                  # did the EA send ...?
+    r"|(?:\bcu[aá]ndo|\bqui[eé]n|\bpor qu[eé]|\bse)(?: \w+)?"  # ¿cuándo envía ...?
+    r") ?$")
+
+
+def has_send_intent(query: str) -> bool:
+    text = _normalise(query)
+    return any(not _NOT_A_REQUEST.search(text[:m.start()])
+               for pattern in _INTENT for m in pattern.finditer(text))
+
+
+def allowed_tools(query: str) -> frozenset:
+    """Tool names the model may use for THIS operator query."""
+    return READ_TOOLS | {"send_alert"} if has_send_intent(query) else READ_TOOLS

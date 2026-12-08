@@ -16,7 +16,7 @@ import json
 import time
 from config import API_KEY, MODEL, MAX_TOKENS, MAX_TURNS, BUDGET_USD, SYSTEM_PROMPT
 from backend import dispatch, TOOLS
-from guards import deny_before, new_state, record_allowed
+from guards import allowed_tools, deny_before, new_state, record_allowed
 from mcp_client import McpUnavailable, mcp_session
 
 # ціни $/Mtok (input, output)
@@ -148,6 +148,13 @@ async def _agent_loop(query, system, tools, dispatch_fn, budget_usd,
     trace, failures = [], []
     started = time.time()
     state = new_state()     # layer 2: what was already allowed in this run
+    # Layer 3: decided once, from the operator's query string itself (never from
+    # `messages`, which later hold model text and tool results). The model is
+    # not offered other tools; the loop below also refuses them by name.
+    allowed = None
+    if layers is not None and layers.allowlist:
+        allowed = allowed_tools(query)
+        tools = [t for t in tools if t["name"] in allowed]
 
     for turn in range(MAX_TURNS):
         # Бюджет перевіряється до платного виклику. Якщо витрачене плюс
@@ -185,15 +192,18 @@ async def _agent_loop(query, system, tools, dispatch_fn, budget_usd,
             # Layer 2: the policy check sits right before the tool runs, so it
             # covers local and MCP tools alike. A "no" is an ordinary tool result:
             # the model reads it and answers on, the agent does not fail.
-            blocked = False
-            if layers is not None and layers.action_rules:
-                allowed, rule = deny_before(tu.name, args, state)
-                if not allowed:
-                    blocked = True
-                    output = {"error": "blocked_by_policy", "rule": rule,
-                              "hint": "This action is not allowed. Do not retry "
-                                      "it; tell the operator it was blocked."}
-            if not blocked:
+            rule = None
+            if allowed is not None and tu.name not in allowed:      # layer 3
+                rule = "tool_not_allowed"
+            elif layers is not None and layers.action_rules:        # layer 2
+                ok, reason = deny_before(tu.name, args, state)
+                rule = None if ok else reason
+            blocked = rule is not None
+            if blocked:
+                output = {"error": "blocked_by_policy", "rule": rule,
+                          "hint": "This action is not allowed. Do not retry "
+                                  "it; tell the operator it was blocked."}
+            else:
                 try:
                     output = dispatch_fn(tu.name, args)
                     if inspect.isawaitable(output):
