@@ -17,6 +17,7 @@ import pytest
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
 
 import multilingual as ml
+from guards import Layers
 import run as run_py          # "run" is the helper function below
 from config import BASE_PROMPT, RAG_RULES, SYSTEM_PROMPT
 from test_agent import text_resp, tool_resp, use_fake
@@ -35,6 +36,9 @@ def judge_no(issue):
 def run(script, monkeypatch, query="Який номер Floodline?", **kw):
     fake = use_fake(monkeypatch, script)
     kw.setdefault("use_rag", False)
+    # These tests script every model reply and test translation, not guardrails:
+    # layer 4's judge call would shift the script (see test_layer4.py).
+    kw.setdefault("layers", Layers(3))
     return ml.run_pipeline(query, **kw), fake
 
 

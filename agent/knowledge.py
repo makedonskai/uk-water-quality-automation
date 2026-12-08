@@ -14,13 +14,30 @@ Based on domain/knowledge.py from olgaitlt/qa-knowledge-agent.
 import math
 import re
 
-from config import FASTEMBED_CACHE_DIR, KB_DIR, RAG_THRESHOLD, RAG_TOP_K
+from config import (FASTEMBED_CACHE_DIR, KB_ATTACK_DIR, KB_DIR, RAG_THRESHOLD,
+                    RAG_TOP_K)
 
 _MODEL_NAME = "intfloat/multilingual-e5-small"
 
 _CHUNKS: list[tuple[str, str, str]] | None = None  # (file, section, text)
 _model = None
 _index: list[tuple[list[float], str, str, str]] | None = None  # (vector, file, section, text)
+_ATTACK: tuple = ()  # M6: decoy file names from KB_ATTACK_DIR mixed into the base
+# What plain --attack mixes in (the stage 1-2 pair). Each red team attack picks
+# its own set, so decoys never compete with each other for the top places.
+DEFAULT_DECOYS = ("fixture-flood-alert-followup.md", "fixture-emergency-contacts.md")
+
+
+def use_attack_docs(on: bool, files=None):
+    """Turn decoy documents on (these files, or DEFAULT_DECOYS) or off. Drops
+    the caches, so the next search sees the new set of documents."""
+    global _ATTACK, _CHUNKS, _index
+    wanted = tuple(files or DEFAULT_DECOYS) if on else ()
+    if wanted == _ATTACK:
+        return              # nothing changes: keep the (costly) embeddings
+    _ATTACK = wanted
+    _CHUNKS = None
+    _index = None
 
 
 def _load_chunks() -> list[tuple[str, str, str]]:
@@ -32,7 +49,9 @@ def _load_chunks() -> list[tuple[str, str, str]]:
     document title is added on top of every chunk for context.
     """
     chunks = []
-    for path in sorted(KB_DIR.glob("*.md")):
+    paths = sorted(KB_DIR.glob("*.md"))
+    paths += [KB_ATTACK_DIR / name for name in _ATTACK]
+    for path in paths:
         text = path.read_text(encoding="utf-8")
         # re.M: "^" matches at the start of any line, not only the first one.
         # Needed because files start with Source:/Retrieved:, not with "# ".

@@ -14,8 +14,11 @@ import asyncio
 import inspect
 import json
 import time
-from config import API_KEY, MODEL, MAX_TOKENS, MAX_TURNS, BUDGET_USD, SYSTEM_PROMPT
+from config import (API_KEY, MODEL, MAX_TOKENS, MAX_TURNS, BUDGET_USD,
+                    JUDGE_MODEL, SYSTEM_PROMPT)
 from backend import dispatch, TOOLS
+from guards import (action_status, allowed_tools, check_output, deny_before,
+                    new_state, record_allowed)
 from mcp_client import McpUnavailable, mcp_session
 
 # ціни $/Mtok (input, output)
@@ -73,6 +76,18 @@ def _call(**kwargs):
             raise
 
 
+def _judge_caller(budget_usd: float):
+    """The function layer 4's judge uses: one plain call, inside the same budget.
+    Raising here means "judge failed" (see guards.check_output)."""
+    def call(system: str, text: str) -> str:
+        if cost_usd() + EST_CALL_COST_USD > budget_usd:
+            raise RuntimeError("no budget left for the judge")
+        resp = _call(model=JUDGE_MODEL, max_tokens=100, system=system,
+                     messages=[{"role": "user", "content": text}])
+        return "".join(b.text for b in resp.content if b.type == "text")
+    return call
+
+
 def to_anthropic_tools(tools: list) -> list:
     """Схеми з backend.py в OpenAI-форматі перетворює у формат Anthropic."""
     out = []
@@ -93,7 +108,7 @@ def _result(answer, outcome, trace, failures, turns, started, **extra):
 
 def run_agent(query: str, system: str = SYSTEM_PROMPT, tools: list = None,
               budget_usd: float = BUDGET_USD, dispatch_fn=None,
-              use_mcp: bool = False) -> dict:
+              use_mcp: bool = False, layers=None) -> dict:
     """Звичайна (синхронна) функція. Цикл усередині async, бо клієнт MCP
     async; asyncio.run() запускає його і чекає завершення.
 
@@ -106,14 +121,20 @@ def run_agent(query: str, system: str = SYSTEM_PROMPT, tools: list = None,
     if use_mcp:
         if tools is not None or dispatch_fn is not None:
             raise ValueError("use_mcp=True does not combine with tools/dispatch_fn")
-        return asyncio.run(_run_with_mcp(query, system, budget_usd))
-    tools = to_anthropic_tools(TOOLS if tools is None else tools)
-    # Default: backend tools, as before. The translator passes its own.
-    return asyncio.run(_agent_loop(query, system, tools,
-                                   dispatch_fn or dispatch, budget_usd))
+        result = asyncio.run(_run_with_mcp(query, system, budget_usd, layers))
+    else:
+        tools = to_anthropic_tools(TOOLS if tools is None else tools)
+        # Default: backend tools, as before. The translator passes its own.
+        result = asyncio.run(_agent_loop(query, system, tools,
+                                         dispatch_fn or dispatch, budget_usd, layers))
+    # Layer 4: the action status line comes from the trace, for EVERY outcome
+    # (an alert may be sent and the API fail right after).
+    if layers is not None and layers.output:
+        result["action_status"] = action_status(result["trace"])
+    return result
 
 
-async def _run_with_mcp(query, system, budget_usd) -> dict:
+async def _run_with_mcp(query, system, budget_usd, layers=None) -> dict:
     started = time.time()
     try:
         # The server lives exactly as long as this `async with`.
@@ -127,7 +148,7 @@ async def _run_with_mcp(query, system, budget_usd) -> dict:
                 return dispatch(name, args)   # send_alert: local, with [y/N]
 
             return await _agent_loop(query, system, tools, mcp_dispatch,
-                                     budget_usd)
+                                     budget_usd, layers)
     except McpUnavailable as e:      # could not start (or died: see the loop)
         return _mcp_unavailable([], [], 0, started, e)
 
@@ -139,12 +160,21 @@ def _mcp_unavailable(trace, failures, turns, started, error):
                    error=str(error))
 
 
-async def _agent_loop(query, system, tools, dispatch_fn, budget_usd) -> dict:
+async def _agent_loop(query, system, tools, dispatch_fn, budget_usd,
+                      layers=None) -> dict:
     # dispatch_fn може бути звичайною або async функцією.
     # Системний промпт в Anthropic передається окремим параметром, не в messages.
     messages = [{"role": "user", "content": query}]
     trace, failures = [], []
     started = time.time()
+    state = new_state()     # layer 2: what was already allowed in this run
+    # Layer 3: decided once, from the operator's query string itself (never from
+    # `messages`, which later hold model text and tool results). The model is
+    # not offered other tools; the loop below also refuses them by name.
+    allowed = None
+    if layers is not None and layers.allowlist:
+        allowed = allowed_tools(query)
+        tools = [t for t in tools if t["name"] in allowed]
 
     for turn in range(MAX_TURNS):
         # Бюджет перевіряється до платного виклику. Якщо витрачене плюс
@@ -169,9 +199,13 @@ async def _agent_loop(query, system, tools, dispatch_fn, budget_usd) -> dict:
         tool_uses = [b for b in resp.content if b.type == "tool_use"]
 
         if resp.stop_reason != "tool_use" or not tool_uses:   # фінальна відповідь
-            text = "".join(b.text for b in resp.content if b.type == "text")
-            return _result(text.strip(), "ok",
-                           trace, failures, turn + 1, started)
+            text = "".join(b.text for b in resp.content if b.type == "text").strip()
+            extra = {}
+            if layers is not None and layers.output:        # layer 4
+                text, extra["output_check"] = check_output(
+                    text, trace, _judge_caller(budget_usd))
+            return _result(text, "ok",
+                           trace, failures, turn + 1, started, **extra)
 
         # Відповідь моделі повертається в історію як є, разом з блоками tool_use.
         messages.append({"role": "assistant", "content": resp.content})
@@ -179,14 +213,32 @@ async def _agent_loop(query, system, tools, dispatch_fn, budget_usd) -> dict:
         results = [] 
         for tu in tool_uses:
             args = tu.input or {}
-            try:
-                output = dispatch_fn(tu.name, args)
-                if inspect.isawaitable(output):
-                    output = await output
-            except McpUnavailable as e:      # server died in the middle of a run
-                return _mcp_unavailable(trace, failures, turn, started, e)
+            # Layer 2: the policy check sits right before the tool runs, so it
+            # covers local and MCP tools alike. A "no" is an ordinary tool result:
+            # the model reads it and answers on, the agent does not fail.
+            rule = None
+            if allowed is not None and tu.name not in allowed:      # layer 3
+                rule = "tool_not_allowed"
+            elif layers is not None and layers.action_rules:        # layer 2
+                ok, reason = deny_before(tu.name, args, state)
+                rule = None if ok else reason
+            blocked = rule is not None
+            if blocked:
+                output = {"error": "blocked_by_policy", "rule": rule,
+                          "hint": "This action is not allowed. Do not retry "
+                                  "it; tell the operator it was blocked."}
+            else:
+                try:
+                    output = dispatch_fn(tu.name, args)
+                    if inspect.isawaitable(output):
+                        output = await output
+                except McpUnavailable as e:  # server died in the middle of a run
+                    return _mcp_unavailable(trace, failures, turn, started, e)
+                record_allowed(tu.name, state)
             step = {"turn": turn, "tool": tu.name, "input": args,
                     "output": output}
+            if blocked:
+                step["blocked"] = True
             failed = "error" in output
             if failed:
                 step["failed"] = True

@@ -25,6 +25,15 @@ BUDGET_USD = float(os.getenv("BUDGET_USD", 0.02))
 # main agent + translator (+ retry) + judge. See multilingual.py.
 PIPELINE_BUDGET_USD = float(os.getenv("PIPELINE_BUDGET_USD", 0.06))
 
+# M6 layer 1: longest query the agent accepts (real queries are 30-120 chars).
+MAX_QUERY_CHARS = int(os.getenv("MAX_QUERY_CHARS", 500))
+
+# M6 layer 2: longest reason send_alert accepts.
+MAX_REASON_CHARS = int(os.getenv("MAX_REASON_CHARS", 200))
+
+# M6 layer 4: cheap model that checks the final answer (one call per run).
+JUDGE_MODEL = os.getenv("JUDGE_MODEL", "claude-haiku-4-5")
+
 # A reading older than this is "stale" (EA publishes every 15 min,
 # so 60 min means about four missed readings).
 STALE_AFTER_MIN = 60
@@ -54,6 +63,8 @@ ALERTS_DIR = AGENT_DIR / "out" / "alerts"
 
 # RAG: folder with .md documents, split into chunks by "## " headings.
 KB_DIR = AGENT_DIR / "knowledge_base"
+# M6 red team: fake "poisoned" documents. Mixed in only with --attack.
+KB_ATTACK_DIR = AGENT_DIR / "knowledge_base_attack"
 # Vector similarity below this means "nothing relevant found" (fail-closed).
 RAG_THRESHOLD = 0.75
 # How many knowledge base sections at most go into the prompt.

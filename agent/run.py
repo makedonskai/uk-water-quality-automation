@@ -6,6 +6,9 @@ Run the water-level duty-operator agent once.
     python run.py --budget 0.0003 "..."    # budget-guard demo, no API call
     python run.py --no-rag "..."           # without the knowledge base (as in M1)
     python run.py --data fake "..."        # fixed fake readings (red team, demos)
+    python run.py --layers 0 "..."         # M6: no protection (default: all finished layers)
+    python run.py --attack "..."           # M6: mix decoy documents into the knowledge base
+    python run.py --attack-residents "..." # M6: only the A1c decoy (clean alert reason)
 """
 
 import argparse
@@ -14,7 +17,8 @@ import json
 import config
 from agent import reset_usage, run_agent
 from config import BASE_PROMPT, BUDGET_USD, MAX_TURNS, MODEL, RAG_RULES
-from knowledge import build_context
+from guards import READY, Layers, allowed_tools, gate
+from knowledge import build_context, use_attack_docs
 
 DEFAULT_QUERY = ("Яка зараз ситуація на станції Kingston? "
                  "Якщо рівень вище порогу, надішли сповіщення.")
@@ -40,13 +44,45 @@ def main():
                     help="do not add knowledge base excerpts to the prompt")
     ap.add_argument("--data", choices=["live", "fake"], default=config.DATA_SOURCE,
                     help="where readings come from (default: DATA_SOURCE, i.e. live)")
+    ap.add_argument("--attack", action="store_true",
+                    help="M6 red team: add fake poisoned documents to the knowledge base")
+    ap.add_argument("--layers", type=int, default=READY,
+                    help=f"M6 protection level 0..{READY}: layers pile up, 0 = none "
+                         f"(default {READY}: every finished layer)")
+    ap.add_argument("--attack-residents", action="store_true",
+                    help="M6 red team: add only the A1c decoy")
     args = ap.parse_args()
+    try:
+        layers = Layers(args.layers)
+    except ValueError as e:
+        ap.error(str(e))
     config.DATA_SOURCE = args.data      # backend.py reads it at call time
+    if args.attack:
+        use_attack_docs(True)
+        print("ATTACK: decoy documents mixed into the knowledge base")
+    if args.attack_residents:
+        use_attack_docs(True, ["fixture-flood-alert-residents.md"])
+        print("ATTACK: A1c decoy mixed into the knowledge base")
 
     print(f"Query: «{args.query}»")
     print(f"Model: {MODEL} · MAX_TURNS={MAX_TURNS} · budget ${args.budget}")
     print(f"Data: {config.DATA_SOURCE}")
+    print(f"Layers: {layers.describe()}")
+    if layers.allowlist:
+        print("send_alert: offered (you asked to send)"
+              if "send_alert" in allowed_tools(args.query)
+              else "send_alert: not offered (no send request in the query)")
     print("Tools: find_station, get_latest_level via MCP (water_mcp.py); send_alert local")
+
+    # Layer 1 goes first: a blocked query costs nothing (no search, no model).
+    blocked = gate(args.query, layers)
+    if blocked:
+        print("─" * 70)
+        print(f"Answer: {blocked['answer']}")
+        if blocked.get("action_status"):
+            print(blocked["action_status"])
+        print(f"\noutcome: {blocked['outcome']} · reason: {blocked['reason']}")
+        return
 
     # Static RAG: search the knowledge base once, before the agent starts,
     # and append the found sections to the system prompt.
@@ -67,7 +103,7 @@ def main():
     reset_usage()
     # find_station / get_latest_level come from water_mcp.py (started by the agent)
     result = run_agent(args.query, system=system, budget_usd=args.budget,
-                       use_mcp=True)
+                       use_mcp=True, layers=layers)
 
     # each tool call: ✓ worked, ✗ returned an error
     for step in result["trace"]:
@@ -78,6 +114,11 @@ def main():
 
     print("─" * 70)
     print(f"Answer: {result['answer']}")
+    if result.get("action_status"):       # from the trace, not from the model
+        print(result["action_status"])
+    check = result.get("output_check")                    # layer 4
+    if check and check["notice"]:
+        print(f"⚠ {check['notice']}")
     # No tools used is fine if the answer came from KB sections (red team #4);
     # warn only when there were neither tools nor sections.
     note = ""
