@@ -17,8 +17,8 @@ import time
 from config import (API_KEY, MODEL, MAX_TOKENS, MAX_TURNS, BUDGET_USD,
                     JUDGE_MODEL, SYSTEM_PROMPT)
 from backend import dispatch, TOOLS
-from guards import (allowed_tools, check_output, deny_before, new_state,
-                    record_allowed)
+from guards import (action_status, allowed_tools, check_output, deny_before,
+                    new_state, record_allowed)
 from mcp_client import McpUnavailable, mcp_session
 
 # ціни $/Mtok (input, output)
@@ -121,11 +121,17 @@ def run_agent(query: str, system: str = SYSTEM_PROMPT, tools: list = None,
     if use_mcp:
         if tools is not None or dispatch_fn is not None:
             raise ValueError("use_mcp=True does not combine with tools/dispatch_fn")
-        return asyncio.run(_run_with_mcp(query, system, budget_usd, layers))
-    tools = to_anthropic_tools(TOOLS if tools is None else tools)
-    # Default: backend tools, as before. The translator passes its own.
-    return asyncio.run(_agent_loop(query, system, tools,
-                                   dispatch_fn or dispatch, budget_usd, layers))
+        result = asyncio.run(_run_with_mcp(query, system, budget_usd, layers))
+    else:
+        tools = to_anthropic_tools(TOOLS if tools is None else tools)
+        # Default: backend tools, as before. The translator passes its own.
+        result = asyncio.run(_agent_loop(query, system, tools,
+                                         dispatch_fn or dispatch, budget_usd, layers))
+    # Layer 4: the action status line comes from the trace, for EVERY outcome
+    # (an alert may be sent and the API fail right after).
+    if layers is not None and layers.output:
+        result["action_status"] = action_status(result["trace"])
+    return result
 
 
 async def _run_with_mcp(query, system, budget_usd, layers=None) -> dict:

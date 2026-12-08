@@ -525,6 +525,7 @@ def run_pipeline(query: str, translator: str = "simple",
         stages.append(_stage("input_filter", "blocked", before,
                              reason=blocked["reason"]))
         result["blocked_message"] = blocked["answer"]
+        result["action_status"] = blocked.get("action_status")
         return _finish(result, "input_blocked", started)
 
     # 2 main agent, always in English
@@ -537,7 +538,9 @@ def run_pipeline(query: str, translator: str = "simple",
                      layers=layers)
     stages.append(_stage("agent", main["outcome"], before,
                          tools=[s["tool"] for s in main["trace"]]))
-    result.update(hits=hits, trace=main["trace"], answer_en=main["answer"])
+    result.update(hits=hits, trace=main["trace"], answer_en=main["answer"],
+                  # set before any early return; code-written, never translated
+                  action_status=main.get("action_status"))
     if main["outcome"] != "ok":
         return _finish(result, main["outcome"] if main["outcome"] == "budget_exceeded"
                        else f"agent_{main['outcome']}", started)

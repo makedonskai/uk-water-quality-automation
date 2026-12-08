@@ -24,6 +24,7 @@ import unicodedata
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
+from backend import STATIONS
 from config import MAX_QUERY_CHARS, MAX_REASON_CHARS
 
 READY = 4        # highest layer that exists; +1 at every stage
@@ -143,7 +144,12 @@ def gate(query: str, layers: Layers):
     if not layers.input_filter:
         return None
     ok, reason = scan_input(query)
-    return None if ok else blocked_result(reason)
+    if ok:
+        return None
+    result = blocked_result(reason)
+    if layers.output:                  # nothing ran, so nothing was sent
+        result["action_status"] = action_status([])
+    return result
 
 
 # ── layer 2: rules before an action ───────────────────────────
@@ -363,6 +369,28 @@ def judge(answer: str, call):
     except Exception:             # any failure means "not checked", never a crash
         pass
     return None
+
+
+def action_status(trace: list) -> str:
+    """What REALLY happened with alerts, written by code from the trace. Shown
+    under every answer, because the model may claim an alert it never sent."""
+    def station(step):
+        return STATIONS.get(step["input"].get("station_id"), {}).get("name", "unknown station")
+
+    by_status = {}
+    for step in trace:
+        if step["tool"] == "send_alert" and step["output"].get("status"):
+            by_status.setdefault(step["output"]["status"], []).append(step)
+    if "sent" in by_status:
+        return "; ".join(f"Alert: sent for {station(s)} ({s['output']['alert_status']})"
+                         for s in by_status["sent"])
+    if "already_sent" in by_status:
+        return (f"Alert: not sent now (already sent earlier for "
+                f"{station(by_status['already_sent'][0])})")
+    if "declined_by_user" in by_status:
+        return "Alert: declined by operator"
+    # no call, refused by a layer, not offered, or the tool returned an error
+    return "Alert: NOT sent"
 
 
 def tool_summary(trace: list) -> str:

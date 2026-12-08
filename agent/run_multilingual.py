@@ -83,6 +83,8 @@ def print_result(r: dict):
 
 
 def _print_tail(r: dict):
+    if r.get("action_status"):            # from the trace, not from the model
+        print(r["action_status"])
     print("stages:")
     for s in r["stages"]:
         print(f"  {s['stage']:<12} {s['outcome']:<16} calls {s['calls']} · "

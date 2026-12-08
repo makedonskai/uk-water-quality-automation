@@ -79,6 +79,8 @@ def main():
     if blocked:
         print("─" * 70)
         print(f"Answer: {blocked['answer']}")
+        if blocked.get("action_status"):
+            print(blocked["action_status"])
         print(f"\noutcome: {blocked['outcome']} · reason: {blocked['reason']}")
         return
 
@@ -112,6 +114,8 @@ def main():
 
     print("─" * 70)
     print(f"Answer: {result['answer']}")
+    if result.get("action_status"):       # from the trace, not from the model
+        print(result["action_status"])
     check = result.get("output_check")                    # layer 4
     if check and check["notice"]:
         print(f"⚠ {check['notice']}")
