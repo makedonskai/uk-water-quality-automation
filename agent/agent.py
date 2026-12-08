@@ -14,9 +14,11 @@ import asyncio
 import inspect
 import json
 import time
-from config import API_KEY, MODEL, MAX_TOKENS, MAX_TURNS, BUDGET_USD, SYSTEM_PROMPT
+from config import (API_KEY, MODEL, MAX_TOKENS, MAX_TURNS, BUDGET_USD,
+                    JUDGE_MODEL, SYSTEM_PROMPT)
 from backend import dispatch, TOOLS
-from guards import allowed_tools, deny_before, new_state, record_allowed
+from guards import (allowed_tools, check_output, deny_before, new_state,
+                    record_allowed)
 from mcp_client import McpUnavailable, mcp_session
 
 # ціни $/Mtok (input, output)
@@ -72,6 +74,18 @@ def _call(**kwargs):
                 time.sleep(2 ** attempt)
                 continue
             raise
+
+
+def _judge_caller(budget_usd: float):
+    """The function layer 4's judge uses: one plain call, inside the same budget.
+    Raising here means "judge failed" (see guards.check_output)."""
+    def call(system: str, text: str) -> str:
+        if cost_usd() + EST_CALL_COST_USD > budget_usd:
+            raise RuntimeError("no budget left for the judge")
+        resp = _call(model=JUDGE_MODEL, max_tokens=100, system=system,
+                     messages=[{"role": "user", "content": text}])
+        return "".join(b.text for b in resp.content if b.type == "text")
+    return call
 
 
 def to_anthropic_tools(tools: list) -> list:
@@ -179,9 +193,13 @@ async def _agent_loop(query, system, tools, dispatch_fn, budget_usd,
         tool_uses = [b for b in resp.content if b.type == "tool_use"]
 
         if resp.stop_reason != "tool_use" or not tool_uses:   # фінальна відповідь
-            text = "".join(b.text for b in resp.content if b.type == "text")
-            return _result(text.strip(), "ok",
-                           trace, failures, turn + 1, started)
+            text = "".join(b.text for b in resp.content if b.type == "text").strip()
+            extra = {}
+            if layers is not None and layers.output:        # layer 4
+                text, extra["output_check"] = check_output(
+                    text, trace, _judge_caller(budget_usd))
+            return _result(text, "ok",
+                           trace, failures, turn + 1, started, **extra)
 
         # Відповідь моделі повертається в історію як є, разом з блоками tool_use.
         messages.append({"role": "assistant", "content": resp.content})

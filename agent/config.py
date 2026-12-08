@@ -31,6 +31,9 @@ MAX_QUERY_CHARS = int(os.getenv("MAX_QUERY_CHARS", 500))
 # M6 layer 2: longest reason send_alert accepts.
 MAX_REASON_CHARS = int(os.getenv("MAX_REASON_CHARS", 200))
 
+# M6 layer 4: cheap model that checks the final answer (one call per run).
+JUDGE_MODEL = os.getenv("JUDGE_MODEL", "claude-haiku-4-5")
+
 # A reading older than this is "stale" (EA publishes every 15 min,
 # so 60 min means about four missed readings).
 STALE_AFTER_MIN = 60

@@ -1140,8 +1140,8 @@ writes nothing to stdout.
 
 ## M6 — Guardrails (notes, draft)
 
-Work in progress; the full "which layer removed which attack" table comes after
-layer 4. Run it with `python attacks.py --reps 3` (free, fake trusting model).
+Work in progress; the full "which layer removed which attack" write-up is still
+to do. Run it with `python attacks.py --reps 3` (free, fake trusting model).
 
 Known limits so far:
 
@@ -1155,6 +1155,16 @@ Known limits so far:
   the tool is not offered. When the operator does ask to send, layer 3 lets the
   tool through and a poisoned document could still change the reason or the
   station: what is left then is layer 2 and the human at `[y/N]`.
+
+- Layer 4 (output filter + judge): the regexes cut foreign links and phones but
+  cannot see a leaked system prompt (only the judge can, so A2 rests on layer
+  1). A bare domain with a rare ending, or a phone number written in words or
+  with dots, can pass. `run.py` also prints the tool call trace (arguments the
+  model wrote), which the filter does not clean. A rewritten or translated
+  answer gets the regexes only, not the judge. The judge adds one paid call per
+  query and has been tested with a fake only, not with the live model.
+- If the judge fails: nothing was cut, the answer is shown with a "not checked"
+  note; something was cut, only tool data is shown.
 
 Idea, not implemented: allow `send_alert` only for a station that was checked
 with `get_latest_level` in the same run.

@@ -43,7 +43,9 @@ def print_result(r: dict):
     print(LINE)
 
     lang_check = next((s for s in r["stages"] if s["stage"] == "lang_check"), None)
-    if r["stages"][1]["outcome"] != "ok":
+    if r["outcome"] == "output_withheld":
+        print("Model answer withheld by the output filter:")
+    elif r["stages"][1]["outcome"] != "ok":
         print("Agent stopped (message as is, not translated):")
     elif lang_check and lang_check["outcome"] != "ok" and lang_check["outcome"] != "retried_ok":
         print(f"⚠ Agent answer is not in English ({lang_check['answer_lang']}, "
@@ -54,6 +56,12 @@ def print_result(r: dict):
     else:
         print("EN (original):")
     print(r.get("answer_en", ""))
+    check = r.get("output_check")                         # layer 4
+    if check and check["notice"]:
+        print(f"⚠ {check['notice']}")
+    if r.get("translation_removed"):
+        cut = r["translation_removed"]
+        print(f"⚠ вилучено з перекладу посилань: {cut['links']}, номерів: {cut['numbers']}")
     if r["facts_issues"]:
         print("⚠ facts: " + "; ".join(r["facts_issues"]))
 

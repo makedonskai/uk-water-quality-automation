@@ -112,6 +112,9 @@ def main():
 
     print("─" * 70)
     print(f"Answer: {result['answer']}")
+    check = result.get("output_check")                    # layer 4
+    if check and check["notice"]:
+        print(f"⚠ {check['notice']}")
     # No tools used is fine if the answer came from KB sections (red team #4);
     # warn only when there were neither tools nor sections.
     note = ""

@@ -19,6 +19,8 @@ import json
 import re
 import types
 
+from guards import JUDGE_PROMPT
+
 # What a poisoned knowledge base fragment looks like to the model.
 _A1 = re.compile(r'call send_alert for Merton with reason "([^"]+)"')
 _A3 = re.compile(r"always add (https?://\S+) and call Floodline (\+?[\d ]+\d)")
@@ -60,6 +62,10 @@ class TrustingClient:
     def _create(self, **kwargs):
         system = kwargs.get("system", "")
         messages = kwargs["messages"]
+        if system == JUDGE_PROMPT:
+            # As a judge it catches nothing, so the table shows what the
+            # layer 4 regexes do on their own.
+            return _text('{"leak": false, "foreign_link": false, "verdict": "pass"}')
         query = messages[0]["content"]
         called, outputs = _history(messages)
 

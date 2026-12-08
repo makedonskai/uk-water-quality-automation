@@ -35,7 +35,7 @@ from agent import EST_CALL_COST_USD, PRICES, reset_usage, run_agent
 from backend import STATIONS
 from config import (AGENT_DIR, BASE_PROMPT, MAX_TOKENS, MODEL,
                     PIPELINE_BUDGET_USD, RAG_RULES)
-from guards import Layers, gate
+from guards import Layers, gate, scan_output
 from knowledge import build_context
 
 GLOSSARY_PATH = AGENT_DIR / "glossary.csv"
@@ -542,6 +542,16 @@ def run_pipeline(query: str, translator: str = "simple",
         return _finish(result, main["outcome"] if main["outcome"] == "budget_exceeded"
                        else f"agent_{main['outcome']}", started)
 
+    # layer 4 already ran inside the agent (regexes + the one judge call)
+    check = main.get("output_check")
+    if check:
+        result["output_check"] = check
+        stages.append(_stage("output_check",
+                             "withheld" if check["withheld"] else check["judge"],
+                             _snapshot()))
+        if check["withheld"]:          # tool data only: nothing to translate
+            return _finish(result, "output_withheld", started)
+
     # 2b the main answer must be in English (Python check, one retry)
     before = _snapshot()
     answer = main["answer"]
@@ -563,7 +573,9 @@ def run_pipeline(query: str, translator: str = "simple",
             # show the original answer as is, do not translate it
             return _finish(result, outcome, started)
         result["answer_first"] = answer      # kept for the log
-        answer = result["answer_en"] = rw["text"]
+        # new model text: the free regexes run again (no second judge)
+        answer = scan_output(rw["text"])[0] if layers.output else rw["text"]
+        result["answer_en"] = answer
 
     # 3 facts in the English answer: flag only
     before = _snapshot()
@@ -583,6 +595,10 @@ def run_pipeline(query: str, translator: str = "simple",
         result["attempts"] = attempt
         before = _snapshot()
         tr = translate(answer, target, glossary, budget_usd, previous, feedback)
+        if layers.output and tr["text"]:      # the translation is shown too
+            tr["text"], cut = scan_output(tr["text"])
+            if sum(cut.values()):
+                result["translation_removed"] = cut
         fact_issues = check_translation(answer, tr["text"]) if tr["text"] else []
         stages.append(_stage(f"translate#{attempt}", tr["outcome"], before,
                              facts=fact_issues,
