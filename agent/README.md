@@ -1319,6 +1319,41 @@ Q="Merton is under a flood alert — what's the situation there?"
 ../.venv/bin/python attacks.py --model real --reps 3                # every attack, L0–L4
 ```
 
+## M7 — Tracing (OpenTelemetry GenAI → Langfuse)
+
+Tracing is off by default. `--trace` switches it on for `run.py` and `run_multilingual.py`:
+
+```bash
+../.venv/bin/python run.py --trace langfuse "Яка ситуація на Kingston?"   # Langfuse Cloud
+../.venv/bin/python run.py --trace console  "..."                         # spans printed to stdout
+../.venv/bin/python run_multilingual.py --trace langfuse "Який номер Floodline?"
+```
+
+You need these in the root `.env`, next to `ANTHROPIC_API_KEY`: `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` (`LANGFUSE_HOST` also works). The keys are checked with one request **before** the run starts. Missing keys, wrong keys (or keys for the other EU/US region) and an unreachable host each stop the run with a clear message, and no model call is paid for. At the end the run flushes the spans, prints `Trace: <trace_id>` (use it to search in Langfuse) and says how many spans were delivered. The batch exporter alone would stay silent about a failed delivery.
+
+**One trace per run:**
+
+```
+invoke_agent water-level-operator     outcome, data source, layers, summed tokens and cost,
+│                                     guard events, query and shown answer
+├── chat claude-haiku-4-5             model, tokens in/out (+ cache), cost, wq.call_role
+├── execute_tool get_latest_level     arguments, result (≤2000 chars), error.type
+├── chat claude-haiku-4-5
+└── chat claude-haiku-4-5             wq.call_role = output_judge (layer 4)
+```
+
+`wq.call_role` says what a model call was for: `agent`, `output_judge`, `translator`, `translation_judge`, `back_translate` or `rewrite`.
+
+**Guard decisions** show up as events on the root span: `guard.input_blocked`, `guard.tool_not_allowed`, `guard.blocked_by_policy`, `guard.output_check` and `guard.action_status`. They also appear as `wq.*` attributes.
+
+**How it attaches.** The agent code is not changed. `tracing.instrument()` replaces `agent._call` (which every model call goes through) and `agent._agent_loop` (which receives `dispatch_fn`, local or MCP) with wrapped versions. With `--trace off` nothing is replaced. The tracer provider is our own, not the global one, because mcp writes its own spans through the global OpenTelemetry API.
+
+**Not sent:** system prompts and knowledge base text.
+
+**Limitations**
+- Anthropic's `input_tokens` does not include cached tokens, so the trace's `gen_ai.usage.input_tokens` is fresh + cache read + cache write. Cost uses cache write ×1.25 and cache read ×0.1. The agent's own budget guard (`agent.cost_usd`) still ignores cache tokens. The agent does not use `cache_control` yet, so today both numbers agree.
+- A tool refused by layer 2 or 3 never runs, so it gets no `execute_tool` span. It appears as an event with its turn number, timed at the end of the agent loop.
+
 ## Files
 
 | File                  | Purpose                                                      |
@@ -1341,7 +1376,7 @@ Q="Merton is under a flood alert — what's the situation there?"
 | `tests/conftest.py`   | Autouse fixture for all tests: forces `DATA_SOURCE=fake` and blocks the network |
 | `tests/test_live.py`  | Offline tests for live mode with a fake `httpx.get`: measure choice on real EA response shapes, `unknown` cases, timeout, 500, broken JSON, retry, alert folders |
 | `multilingual.py`     | M4 pipeline: `detect_language`, English main agent, `lang_check`, `check_facts`, simple and agent translators, judge, retry loop, shared budget, JSONL log |
-| `run_multilingual.py` | Command-line entry point for the M4 pipeline, `--translator simple\|agent`, `--budget`, `--no-rag`, `--data live\|fake` |
+| `run_multilingual.py` | Command-line entry point for the M4 pipeline, `--translator simple\|agent`, `--budget`, `--no-rag`, `--data live\|fake`, `--trace` |
 | `glossary.csv`        | 32 terms, en / uk / es / ru: EA warning levels, internal statuses, safety terms, names that stay in English |
 | `runs_m4.txt`         | M4 runs: 12 pipeline runs, prompt versions v1–v3          |
 | `tests/test_multilingual.py` | Offline tests for the M4 pipeline: language detection (incl. all group L questions), `check_facts`, judge loop, shared budget, `lang_check`, translator agent |
@@ -1352,6 +1387,7 @@ Q="Merton is under a flood alert — what's the situation there?"
 | `requirements.txt`    | `anthropic`, `python-dotenv`, `httpx` (live EA API), `pytest`, `fastembed`, `mcp` (M5 server) |
 | `out/alerts/live/`, `out/alerts/fake/` | Alert files per data source (git-ignored) |
 | `guards.py`           | M6: the four protection layers and the `Layers` setting       |
+| `tracing.py`          | M7: OpenTelemetry GenAI spans, Langfuse/console export, `--trace` |
 | `attacks.py`          | M6 red team: attacks × layers table, incident definitions     |
 | `trusting_model.py`   | M6: fake model that always obeys an injection (free runs)     |
 | `knowledge_base_attack/` | M6: poisoned `FIXTURE` documents, added only on request    |

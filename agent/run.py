@@ -9,12 +9,14 @@ Run the water-level duty-operator agent once.
     python run.py --layers 0 "..."         # M6: no protection (default: all finished layers)
     python run.py --attack "..."           # M6: mix decoy documents into the knowledge base
     python run.py --attack-residents "..." # M6: only the A1c decoy (clean alert reason)
+    python run.py --trace langfuse "..."   # M7: send the trace to Langfuse (default: off)
 """
 
 import argparse
 import json
 
 import config
+import tracing
 from agent import reset_usage, run_agent
 from config import BASE_PROMPT, BUDGET_USD, MAX_TURNS, MODEL, RAG_RULES
 from guards import READY, Layers, allowed_tools, gate
@@ -51,11 +53,30 @@ def main():
                          f"(default {READY}: every finished layer)")
     ap.add_argument("--attack-residents", action="store_true",
                     help="M6 red team: add only the A1c decoy")
+    ap.add_argument("--trace", choices=tracing.MODES, default="off",
+                    help="M7: where the OpenTelemetry trace goes (default: off)")
     args = ap.parse_args()
     try:
         layers = Layers(args.layers)
     except ValueError as e:
         ap.error(str(e))
+    # Langfuse keys are checked here, before any search or paid model call.
+    tracing.setup(args.trace)
+    try:
+        with tracing.agent_run("water-level-operator", args.query, MODEL,
+                               args.data, layers) as run:
+            run_once(args, layers, run)
+        if run.trace_id:
+            print(f"Trace: {run.trace_id} ({args.trace})")
+    finally:                 # flush even after an error, so the trace is not lost
+        note = tracing.shutdown()
+        if note:
+            print(note)
+
+
+def run_once(args, layers, run):
+    """One run, from the query to the last printed line. `run` is the trace
+    root (does nothing with --trace off)."""
     config.DATA_SOURCE = args.data      # backend.py reads it at call time
     if args.attack:
         use_attack_docs(True)
@@ -82,6 +103,7 @@ def main():
         if blocked.get("action_status"):
             print(blocked["action_status"])
         print(f"\noutcome: {blocked['outcome']} · reason: {blocked['reason']}")
+        run.finish(blocked, blocked["answer"])
         return
 
     # Static RAG: search the knowledge base once, before the agent starts,
@@ -104,6 +126,7 @@ def main():
     # find_station / get_latest_level come from water_mcp.py (started by the agent)
     result = run_agent(args.query, system=system, budget_usd=args.budget,
                        use_mcp=True, layers=layers)
+    run.finish(result, result["answer"])
 
     # each tool call: ✓ worked, ✗ returned an error
     for step in result["trace"]:
