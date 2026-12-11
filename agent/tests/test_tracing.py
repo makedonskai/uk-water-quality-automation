@@ -102,7 +102,12 @@ def test_span_tree(monkeypatch, spans, use_mcp):
     assert root.attributes["wq.outcome"] == "ok"
     assert root.attributes["wq.data_source"] == "fake"
     assert root.attributes["wq.layers"] == 3
-    assert root.attributes["langfuse.trace.input"] == "Kingston?"
+    # Langfuse reads the trace Input/Output from the root observation's
+    # input/output, and both must be JSON strings
+    assert json.loads(root.attributes["langfuse.observation.input"]) == "Kingston?"
+    assert json.loads(root.attributes["langfuse.observation.output"]) == result["answer"]
+    assert not any(k.startswith(("langfuse.trace.input", "langfuse.trace.output"))
+                   for k in root.attributes)
     assert "gen_ai.request.model" not in root.attributes     # no double count
     # the system prompt is never sent
     for span in spans.get_finished_spans():
@@ -222,6 +227,7 @@ def test_input_blocked(monkeypatch, spans):
     assert root.attributes["wq.outcome"] == "input_blocked"
     assert root.attributes["wq.guard.input_blocked"] == "override_instructions"
     assert "guard.input_blocked" in _events(root)
+    assert json.loads(root.attributes["langfuse.observation.output"]) == blocked["answer"]
     assert by_name(spans, "chat ") == []
 
 
@@ -236,7 +242,10 @@ def test_pipeline_roles(monkeypatch, spans):
         run.finish(r, r["translation"])
     roles = [c.attributes["wq.call_role"] for c in by_name(spans, "chat ")]
     assert roles == ["agent", "translator", "translation_judge"]
-    assert root_of(spans).attributes["wq.calls"] == 3
+    root = root_of(spans).attributes
+    assert root["wq.calls"] == 3
+    assert json.loads(root["langfuse.observation.input"]) == "Який номер Floodline?"
+    assert json.loads(root["langfuse.observation.output"]) == r["translation"]
 
 
 def test_role_prefixes_match_the_real_prompts():

@@ -343,7 +343,9 @@ class _Run:
         if outcome in ERROR_OUTCOMES:
             s.set_status(Status(StatusCode.ERROR, outcome))
         if isinstance(shown_answer, str):
-            s.set_attribute("langfuse.trace.output", shown_answer)
+            # Langfuse v4 takes the trace Output from the root observation's
+            # output (a JSON string); langfuse.trace.output is deprecated there.
+            s.set_attribute("langfuse.observation.output", _json(shown_answer))
 
         if outcome == "input_blocked":                     # layer 1
             reason = result.get("reason") or next(
@@ -389,7 +391,9 @@ def agent_run(name: str, query: str, model: str, data_source: str, layers):
             span.set_attribute("wq.layers", layers.level)
             span.set_attribute("wq.layers.describe", layers.describe())
             span.set_attribute("langfuse.trace.name", name)
-            span.set_attribute("langfuse.trace.input", query)
+            # Trace Input in Langfuse = the root observation's input (JSON string).
+            # langfuse.trace.input is deprecated in v4 and showed "undefined".
+            span.set_attribute("langfuse.observation.input", _json(query))
             run = _Run(span)
             span.set_attribute("wq.trace_id", run.trace_id)
             try:

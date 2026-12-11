@@ -1348,6 +1348,8 @@ invoke_agent water-level-operator     outcome, data source, layers, summed token
 
 **How it attaches.** The agent code is not changed. `tracing.instrument()` replaces `agent._call` (which every model call goes through) and `agent._agent_loop` (which receives `dispatch_fn`, local or MCP) with wrapped versions. With `--trace off` nothing is replaced. The tracer provider is our own, not the global one, because mcp writes its own spans through the global OpenTelemetry API.
 
+Langfuse shows a trace's Input and Output from the root span's `langfuse.observation.input` and `langfuse.observation.output` (JSON strings): the query, and the answer the operator saw. `langfuse.trace.input` and `langfuse.trace.output` are deprecated in Langfuse v4 and showed `undefined`.
+
 **Not sent:** system prompts and knowledge base text.
 
 **Limitations**
