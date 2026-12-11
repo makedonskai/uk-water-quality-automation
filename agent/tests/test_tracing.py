@@ -13,6 +13,7 @@ from opentelemetry.sdk.trace.export import SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 import agent
+import config
 import guards
 import multilingual as ml
 import run as run_py
@@ -195,6 +196,21 @@ def test_layer4_judge_output_check_and_action_status(monkeypatch, spans):
     assert root.attributes["wq.output_check.judge"] == "pass"
     assert root.attributes["wq.action_status"] == "Alert: NOT sent"
     assert events["guard.action_status"] == {"status": "Alert: NOT sent"}
+
+
+def test_skipped_budget_in_the_trace(monkeypatch, spans):
+    p_in = agent.PRICES.get(MODEL, (3.00, 15.00))[0]
+    expensive = types.SimpleNamespace(
+        content=[types.SimpleNamespace(type="text", text="All fine.")],
+        stop_reason="end_turn",
+        usage=types.SimpleNamespace(input_tokens=round(0.004 * 1e6 / p_in), output_tokens=0))
+    use_fake(monkeypatch, [expensive])
+    traced("Merton?", layers=L4,
+           budget_usd=agent.EST_CALL_COST_USD + config.JUDGE_EST_COST_USD)
+    root = root_of(spans)
+    assert root.attributes["wq.output_check.judge"] == "skipped_budget"
+    assert _events(root)["guard.output_check"]["judge"] == "skipped_budget"
+    assert [c.attributes["wq.call_role"] for c in by_name(spans, "chat ")] == ["agent"]
 
 
 def test_layer3_tool_not_allowed_event(monkeypatch, spans):

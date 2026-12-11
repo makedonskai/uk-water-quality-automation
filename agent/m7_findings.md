@@ -29,3 +29,5 @@
 Root cause (confirmed in code): judge budget check uses the agent's
 per-call estimate ($0.003); 0.017579 + 0.003 > 0.02 → judge skipped
 before any API call; reported only as generic "failed".
+- Verified after fix (trace 8805b8686206538117d8679b1782ed3e): judge
+  ran ($0.000333) on a $0.018 run that previously skipped it.

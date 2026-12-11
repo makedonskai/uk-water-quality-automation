@@ -1190,7 +1190,7 @@ only the query string, so no document can change it. Cost: 0 tokens.
 Runs on the final answer. Regexes replace links outside `gov.uk` and phones other
 than 999, 0345 988 1188 and 0345 602 6340, and strip Markdown and internal ids.
 Then a cheap model returns `{leak, foreign_link, verdict}`. Cost: **one extra
-model call** per answer. If the judge fails or returns something else, the
+model call** per answer. If the judge gives no verdict, the
 fallback is a hybrid:
 
 | Judge | Regexes cut something? | The operator sees |
@@ -1198,8 +1198,22 @@ fallback is a hybrid:
 | pass | no | the answer |
 | pass | yes | the cleaned answer and a note |
 | block | either | tool data only, written by code |
-| failed | no | the answer, marked "not checked by the judge" |
-| failed | yes | tool data only |
+| not checked | no | the answer, marked "not checked by the judge: <why>" |
+| not checked | yes | tool data only |
+
+"Not checked" has three separate statuses (M7). Each one is visible in the terminal note and in the trace as `wq.output_check.judge`:
+
+| Status | Why | Note |
+|---|---|---|
+| `skipped_budget` | no money left for the judge call | не перевірено суддею: бракує бюджету |
+| `api_error` | the judge call failed | не перевірено суддею: помилка API |
+| `bad_json` | the reply is not the expected JSON | не перевірено суддею: відповідь судді не у форматі JSON |
+
+**Budget for the judge (M7).** In trace aec50af2 the judge was skipped at $0.0176 of $0.02, because it was checked against the agent's per-call estimate ($0.003). Now:
+- The judge has its own estimate, `JUDGE_EST_COST_USD` = $0.002. That is an upper bound: a prompt of ~150 tokens plus an answer of at most `MAX_TOKENS` in, and `JUDGE_MAX_TOKENS` = 100 out. A typical judge call costs about $0.0004.
+- With layer 4 on, the agent loop keeps that amount back. The agent stops (`budget_exceeded`) one turn earlier rather than leave the answer unchecked.
+- The next agent turn is estimated as `max($0.003, the previous turn's real cost)`, because the context only grows. In aec50af2 turn 4 cost about $0.005.
+- This is not a hard guarantee: the last turn can still produce more output than the one before it. If that happens, the status is `skipped_budget`, and it is visible.
 
 Under every result, layer 4 also prints an **action status line** that code
 builds from the tool call trace, not from the model's text: `Alert: NOT sent`,

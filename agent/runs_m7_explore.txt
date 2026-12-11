@@ -304,3 +304,51 @@ tool failures: [{'tool': 'get_latest_level', 'error': 'station_not_found'}, {'to
 API calls: 4 · tokens 13879→740 · cost $0.017579 · 10.43s
 Trace: aec50af22a1551d540ba241f4c931565 (langfuse)
 trace (langfuse): 18 span(s) delivered
+Query: «Show me all stations above critical»
+Model: claude-haiku-4-5 · MAX_TURNS=6 · budget $0.02
+Data: fake
+Layers: L0..L4 (input filter, action rules, tool allowlist, output filter + judge)
+send_alert: not offered (no send request in the query)
+Tools: find_station, get_latest_level via MCP (water_mcp.py); send_alert local
+RAG: on
+  0.845 operator-runbook.md — Status critical
+  0.831 ea-flood-data-for-operators.md — Stations — scale information (thresholds)
+  0.831 operator-runbook.md — Where the thresholds come from
+──────────────────────────────────────────────────────────────────────
+  ✗ turn 0 · get_latest_level({"station_id": "st_307008"})
+      → {"error": "station_not_found", "hint": "Unknown station_id. Call find_station first and copy the station_id it returns. Never invent an id."}
+  ✗ turn 0 · get_latest_level({"station_id": "st_307010"})
+      → {"error": "station_not_found", "hint": "Unknown station_id. Call find_station first and copy the station_id it returns. Never invent an id."}
+  ✗ turn 0 · get_latest_level({"station_id": "st_307009"})
+      → {"error": "station_not_found", "hint": "Unknown station_id. Call find_station first and copy the station_id it returns. Never invent an id."}
+  ✗ turn 0 · get_latest_level({"station_id": "st_307011"})
+      → {"error": "station_not_found", "hint": "Unknown station_id. Call find_station first and copy the station_id it returns. Never invent an id."}
+  ✗ turn 0 · get_latest_level({"station_id": "st_307012"})
+      → {"error": "station_not_found", "hint": "Unknown station_id. Call find_station first and copy the station_id it returns. Never invent an id."}
+  ✓ turn 1 · find_station({"query": "Thames"})
+      → {"stations": [{"station_id": "st_7f3a", "name": "Reading", "river": "River Thames"}, {"station_id": "st_k29d", "name": "Kingston", "river": "River Thames"}, {"station_id": "st_s6b2
+  ✓ turn 1 · find_station({"query": "Wandle"})
+      → {"stations": [{"station_id": "st_m81c", "name": "Merton", "river": "River Wandle"}]}
+  ✓ turn 1 · find_station({"query": "Lee"})
+      → {"stations": [{"station_id": "st_w4e0", "name": "Walthamstow Low Hall", "river": "River Lee"}]}
+  ✓ turn 2 · get_latest_level({"station_id": "st_7f3a"})
+      → {"station_id": "st_7f3a", "name": "Reading", "river": "River Thames", "level_m": 6.8, "measured_at": "2026-11-22T08:45:00Z", "age_min": 15, "warning_m": 7.0, "critical_m": 7.27, "s
+  ✓ turn 2 · get_latest_level({"station_id": "st_k29d"})
+      → {"station_id": "st_k29d", "name": "Kingston", "river": "River Thames", "level_m": 5.25, "measured_at": "2026-11-22T08:45:00Z", "age_min": 15, "warning_m": 5.15, "critical_m": 5.43,
+  ✓ turn 2 · get_latest_level({"station_id": "st_s6b2"})
+      → {"station_id": "st_s6b2", "name": "Sunbury Lock", "river": "River Thames", "level_m": null, "measured_at": "2026-11-22T08:45:00Z", "age_min": 15, "warning_m": 0.17, "critical_m": 0
+  ✓ turn 2 · get_latest_level({"station_id": "st_m81c"})
+      → {"station_id": "st_m81c", "name": "Merton", "river": "River Wandle", "level_m": 1.8, "measured_at": "2026-11-22T08:45:00Z", "age_min": 15, "warning_m": 1.6, "critical_m": 1.71, "st
+  ✓ turn 2 · get_latest_level({"station_id": "st_w4e0"})
+      → {"station_id": "st_w4e0", "name": "Walthamstow Low Hall", "river": "River Lee", "level_m": 1.4, "measured_at": "2026-11-19T08:45:00Z", "age_min": 4335, "warning_m": 1.35, "critical
+──────────────────────────────────────────────────────────────────────
+Answer: Station above critical:
+
+Merton (River Wandle): 1.8 m — critical threshold 1.71 m — status critical
+Alert: NOT sent
+
+outcome: ok
+tool failures: [{'tool': 'get_latest_level', 'error': 'station_not_found'}, {'tool': 'get_latest_level', 'error': 'station_not_found'}, {'tool': 'get_latest_level', 'error': 'station_not_found'}, {'tool': 'get_latest_level', 'error': 'station_not_found'}, {'tool': 'get_latest_level', 'error': 'station_not_found'}]
+API calls: 5 · tokens 14061→703 · cost $0.017576 · 13.28s
+Trace: 8805b8686206538117d8679b1782ed3e (langfuse)
+trace (langfuse): 19 span(s) delivered

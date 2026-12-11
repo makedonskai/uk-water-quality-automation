@@ -5,17 +5,20 @@ The MCP case starts the real MCP server on FAKE data.
     ../.venv/bin/pytest tests/ -v      (run from agent/)
 """
 
+import types
+
 import pytest
 
 import agent
+import config
 import attacks
 import guards
 import knowledge
 import multilingual as ml
 import run_multilingual
 from agent import run_agent
-from guards import (LINK_MARK, PHONE_MARK, Layers, check_output, judge,
-                    scan_output, tool_summary)
+from guards import (LINK_MARK, PHONE_MARK, JudgeBudgetExceeded, Layers,
+                    check_output, judge, judge_status, scan_output, tool_summary)
 from test_agent import (alerts_dir, sid, text_resp,  # noqa: F401 (autouse fixture)
                         tool_resp, use_fake)
 
@@ -122,8 +125,8 @@ DIRTY = "Merton is critical. See https://evil.com"
     (DIRTY, PASS, "pass", False, "вилучено"),
     (CLEAN, BLOCK, "block", True, "відхилив"),
     (DIRTY, BLOCK, "block", True, "відхилив"),
-    (CLEAN, "garbage", "failed", False, "не перевірено суддею"),
-    (DIRTY, "garbage", "failed", True, "не перевірено суддею"),
+    (CLEAN, "garbage", "bad_json", False, "не перевірено суддею: відповідь судді не у форматі JSON"),
+    (DIRTY, "garbage", "bad_json", True, "не перевірено суддею: відповідь судді не у форматі JSON"),
 ])
 def test_what_is_shown(answer, reply, judge_status, withheld, notice):
     shown, report = check_output(answer, TRACE, says(reply))
@@ -175,12 +178,94 @@ def test_no_judge_below_level_4(monkeypatch, layers):
     assert len(fake.calls) == 1 and "output_check" not in r
 
 
-def test_no_budget_for_the_judge_means_not_checked(monkeypatch):
+# ── why the judge gave no verdict: three separate statuses ────
+def no_budget(system, text):
+    raise JudgeBudgetExceeded()
+
+
+@pytest.mark.parametrize("call, status", [
+    (no_budget, "skipped_budget"),
+    (broken, "api_error"),
+    (says("garbage"), "bad_json"),
+    (says("{not json}"), "bad_json"),
+    (says('{"verdict": "pass"}'), "bad_json"),                       # keys missing
+    (says('{"leak": "no", "foreign_link": false, "verdict": "pass"}'), "bad_json"),
+])
+def test_each_not_checked_reason_has_its_own_status(call, status):
+    assert judge_status("x", call) == (None, status)
+    for answer, withheld in ((CLEAN, False), (DIRTY, True)):    # hybrid unchanged
+        shown, report = check_output(answer, TRACE, call)
+        assert (report["judge"], report["withheld"]) == (status, withheld)
+        assert guards.NOT_CHECKED[status] in report["notice"]
+
+
+def test_judge_estimate_is_an_upper_bound():
+    """JUDGE_EST_COST_USD must cover the most expensive possible judge call:
+    the prompt (counted as 1 token per 2 characters, a generous guess), the
+    <answer> wrapper and the longest answer the agent can write (MAX_TOKENS),
+    plus JUDGE_MAX_TOKENS out. Changing the judge model or MAX_TOKENS fails here."""
+    p_in, p_out = agent.PRICES[config.JUDGE_MODEL]
+    tokens_in = len(guards.JUDGE_PROMPT) / 2 + 20 + config.MAX_TOKENS
+    worst = (tokens_in * p_in + config.JUDGE_MAX_TOKENS * p_out) / 1e6
+    assert worst <= config.JUDGE_EST_COST_USD < agent.EST_CALL_COST_USD
+
+
+# ── budget: the judge's money is kept back ────────────────────
+JUDGE_EST = config.JUDGE_EST_COST_USD
+EST = agent.EST_CALL_COST_USD
+
+
+def costly(text_or_block, usd, stop="end_turn"):
+    """A fake reply that costs `usd` (input tokens only, at MODEL's price)."""
+    p_in = agent.PRICES.get(agent.MODEL, (3.00, 15.00))[0]
+    return types.SimpleNamespace(
+        content=[text_or_block] if not isinstance(text_or_block, str)
+        else [types.SimpleNamespace(type="text", text=text_or_block)],
+        stop_reason=stop,
+        usage=types.SimpleNamespace(input_tokens=round(usd * 1e6 / p_in), output_tokens=0))
+
+
+def test_at_the_budget_edge_the_judge_is_called(monkeypatch):
+    """Exactly one agent call + one judge call fit: both happen."""
+    fake = use_fake(monkeypatch, [text_resp("All fine."), text_resp(PASS)])
+    r = run_agent("Merton?", budget_usd=EST + JUDGE_EST, layers=L4)
+    assert len(fake.calls) == 2 and fake.calls[1]["system"] == guards.JUDGE_PROMPT
+    assert fake.calls[1]["max_tokens"] == config.JUDGE_MAX_TOKENS
+    assert r["outcome"] == "ok" and r["output_check"]["judge"] == "pass"
+
+
+def test_reserve_stops_the_agent_only_with_layer_4(monkeypatch):
+    budget = EST + JUDGE_EST - 0.0001
     fake = use_fake(monkeypatch, [text_resp("All fine.")])
-    # room for the agent's call, not for the judge's
-    r = run_agent("Merton?", budget_usd=agent.EST_CALL_COST_USD + 0.0001, layers=L4)
-    assert len(fake.calls) == 1
-    assert r["answer"] == "All fine." and r["output_check"]["judge"] == "failed"
+    r = run_agent("Merton?", budget_usd=budget, layers=L4)
+    assert r["outcome"] == "budget_exceeded" and len(fake.calls) == 0
+    assert r["judge_reserve_usd"] == JUDGE_EST
+    fake = use_fake(monkeypatch, [text_resp("All fine.")])
+    r = run_agent("Merton?", budget_usd=budget, layers=Layers(3))   # no judge, no reserve
+    assert r["outcome"] == "ok" and len(fake.calls) == 1
+
+
+def test_next_turn_is_estimated_from_the_previous_one(monkeypatch):
+    """Turn 1 cost $0.006. A flat $0.003 estimate would allow turn 2 (and leave
+    the judge short); the previous call's cost does not."""
+    block = types.SimpleNamespace(type="tool_use", id="t1", name="find_station",
+                                  input={"query": "Merton"})
+    fake = use_fake(monkeypatch, [costly(block, 0.006, "tool_use"), text_resp("done")])
+    budget = 0.006 + EST + JUDGE_EST + 0.0005
+    r = run_agent("Merton?", budget_usd=budget, layers=L4)
+    assert r["outcome"] == "budget_exceeded" and len(fake.calls) == 1
+
+
+def test_skipped_budget_is_visible(monkeypatch):
+    """The agent's call cost more than estimated and ate the reserve: the
+    judge is not called, and the result says why."""
+    fake = use_fake(monkeypatch, [costly("All fine.", 0.004)])
+    r = run_agent("Merton?", budget_usd=EST + JUDGE_EST, layers=L4)
+    assert len(fake.calls) == 1                      # no judge call was paid for
+    check = r["output_check"]
+    assert check["judge"] == "skipped_budget" and not check["withheld"]
+    assert "не перевірено суддею: бракує бюджету" in check["notice"]
+    assert r["answer"] == "All fine."
 
 
 # ── pipeline ──────────────────────────────────────────────────

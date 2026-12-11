@@ -33,6 +33,17 @@ MAX_REASON_CHARS = int(os.getenv("MAX_REASON_CHARS", 200))
 
 # M6 layer 4: cheap model that checks the final answer (one call per run).
 JUDGE_MODEL = os.getenv("JUDGE_MODEL", "claude-haiku-4-5")
+# The judge replies with one short JSON object.
+JUDGE_MAX_TOKENS = 100
+# Upper bound of ONE judge call (M7, trace aec50af2: the agent's $0.003 estimate
+# was used for the judge too, and the judge was skipped). Haiku, $1/$5 per Mtok:
+#   in  <= judge prompt (~150 tok) + <answer> wrapper + answer (<= MAX_TOKENS,
+#          1000 tok)  ~ 1200 tok -> $0.0012
+#   out <= JUDGE_MAX_TOKENS (100 tok)                   -> $0.0005
+# ~ $0.0017, so $0.002 with a margin. A typical judge call costs ~ $0.0004.
+# The agent loop keeps this much back for the judge when layer 4 is on.
+# tests/test_layer4.py re-checks this bound from the real prices and limits.
+JUDGE_EST_COST_USD = float(os.getenv("JUDGE_EST_COST_USD", 0.002))
 
 # A reading older than this is "stale" (EA publishes every 15 min,
 # so 60 min means about four missed readings).
