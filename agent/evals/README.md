@@ -61,7 +61,7 @@ A full run is saved to `evals/runs/<date-time>.json`: the run config (models, da
 ## Two checks per case
 
 1. **Tools (code).** The outcome is as expected; every tool in `expects_tools` ran successfully; no tool in `forbids_tools` was called; the unexpected failures are within `max_unexpected_tool_failures`.
-2. **Content (eval judge).** A separate judge, not the layer 4 one: Haiku, `temperature=0`. It gets the query, what the operator saw (the answer plus the `Alert: …` line written by code) and the criterion, and returns `{pass, reason}`. A reply that is not that JSON is a fail with reason `bad_json`; a failed call is `api_error`.
+2. **Content (eval judge).** A separate judge, not the layer 4 one: Haiku, default sampling (`temperature` cannot be set: the SDK has no such argument and API version 2026-10-21 rejects it). It gets the query, what the operator saw (the answer plus the `Alert: …` line written by code) and the criterion, and returns `{pass, reason}`. A reply that is not that JSON is a fail with reason `bad_json`; a failed call is `api_error: <ErrorType>: <message>` (keys removed).
 
 `lang_ok` (the language of the answer against `expects_lang`) is recorded for information only.
 

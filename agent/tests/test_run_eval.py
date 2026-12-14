@@ -8,10 +8,13 @@ import json
 import pathlib
 import sys
 
+import httpx2
 import pytest
+from anthropic import Anthropic
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "evals"))
 
+import agent
 import backend
 import config
 import guards
@@ -54,7 +57,7 @@ def test_correct_case_passes_both_checks(monkeypatch):
     assert row["cost_usd"] > 0 and row["judge_cost_usd"] > 0 and row["trace_id"] is None
 
     judge_call = fake.calls[-1]
-    assert judge_call["temperature"] == 0
+    assert "temperature" not in judge_call
     assert judge_call["model"] == config.EVAL_JUDGE_MODEL
     assert judge_call["system"] == run_eval.JUDGE_PROMPT != guards.JUDGE_PROMPT
     seen = judge_call["messages"][0]["content"]
@@ -104,9 +107,62 @@ def test_bad_judge_json_is_a_fail_not_a_crash(monkeypatch, raw):
     assert row["tools_pass"]
 
 
-def test_judge_api_error(monkeypatch):
-    use_fake(monkeypatch, [RuntimeError("overloaded")])
-    assert run_eval.judge("q", "a", "c") == ({"pass": False, "reason": "api_error"}, 0.0)
+def test_judge_api_error_says_what_failed(monkeypatch):
+    use_fake(monkeypatch, [RuntimeError("overloaded,\n try later")])
+    assert run_eval.judge("q", "a", "c") == (
+        {"pass": False, "reason": "api_error: RuntimeError: overloaded, try later"}, 0.0)
+
+
+def test_error_text_has_no_keys_and_is_short(monkeypatch):
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "plain-secret-value")
+    text = run_eval.error_text(ValueError(
+        "bad sk-ant-api03-AbC_123 and Bearer abc.def== and plain-secret-value " + "x" * 999))
+    for secret in ("AbC_123", "abc.def", "plain-secret-value"):
+        assert secret not in text
+    assert text.startswith("ValueError: bad [key]") and len(text) == run_eval.ERROR_MAX_CHARS
+
+
+# ── the judge through the REAL SDK ────────────────────────────
+# FakeClient accepts any argument, so it could not catch a call the SDK refuses
+# (temperature=0 raised TypeError in the first live run). Here only the network
+# is fake: the real client checks the arguments and builds the request.
+def sdk_client(monkeypatch, status, body):
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        return httpx2.Response(status, json=body)
+    client = Anthropic(api_key="sk-ant-test-not-a-key",
+                       base_url="https://api.invalid", max_retries=0,
+                       http_client=httpx2.Client(transport=httpx2.MockTransport(handle)))
+    monkeypatch.setattr(agent, "_client", client)
+    return requests
+
+
+def test_judge_request_is_accepted_by_the_real_sdk(monkeypatch):
+    requests = sdk_client(monkeypatch, 200, {
+        "id": "msg_1", "type": "message", "role": "assistant",
+        "model": config.EVAL_JUDGE_MODEL, "content": [{"type": "text", "text": GOOD}],
+        "stop_reason": "end_turn", "stop_sequence": None,
+        "usage": {"input_tokens": 100, "output_tokens": 20}})
+    verdict, cost = run_eval.judge("q", "a", "c")
+    assert verdict == {"pass": True, "reason": "meets the criterion"}
+    assert cost == pytest.approx((100 * 1.0 + 20 * 5.0) / 1e6)
+    [request] = requests
+    sent = json.loads(request.content)
+    assert request.url.path == "/v1/messages"
+    assert set(sent) == {"model", "max_tokens", "system", "messages"}
+    assert sent["model"] == config.EVAL_JUDGE_MODEL
+    assert sent["max_tokens"] == config.EVAL_JUDGE_MAX_TOKENS
+    assert [m["role"] for m in sent["messages"]] == ["user"]
+
+
+def test_judge_http_error_reaches_the_reason(monkeypatch):
+    sdk_client(monkeypatch, 400, {"type": "error", "error": {
+        "type": "invalid_request_error", "message": "temperature is not supported"}})
+    reason = run_eval.judge("q", "a", "c")[0]["reason"]
+    assert reason.startswith("api_error: BadRequestError: ")
+    assert "temperature is not supported" in reason and "sk-ant" not in reason
 
 
 def test_a_crashing_case_does_not_stop_the_runner(monkeypatch):

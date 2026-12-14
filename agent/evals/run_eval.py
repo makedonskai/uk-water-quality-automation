@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -165,18 +166,34 @@ def parse_verdict(raw: str) -> dict:
     return {"pass": False, "reason": "bad_json"}
 
 
+# Anything that looks like a key or an auth header never reaches a saved run.
+_SECRET = re.compile(r"(?:sk-ant|sk-lf|pk-lf)-[\w-]+|(?:Bearer|Basic)\s+[\w+/=.-]+")
+ERROR_MAX_CHARS = 300
+
+
+def error_text(e: Exception) -> str:
+    """"TypeName: message" on one line, without keys, cut to ERROR_MAX_CHARS."""
+    text = " ".join(f"{type(e).__name__}: {e}".split())
+    for name in ("ANTHROPIC_API_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_PUBLIC_KEY"):
+        value = os.getenv(name)
+        if value:
+            text = text.replace(value, "[key]")
+    return _SECRET.sub("[key]", text)[:ERROR_MAX_CHARS]
+
+
 def judge(query: str, answer: str, criterion: str) -> tuple[dict, float]:
     """(verdict, cost in USD). A direct API call: not the layer 4 judge, and not
     agent._call, so it adds nothing to the agent's usage or trace."""
     user = (f"<query>\n{query}\n</query>\n<answer>\n{answer}\n</answer>\n"
             f"<criterion>\n{criterion}\n</criterion>")
+    # No temperature: the SDK has no such argument, and API version 2026-10-21
+    # rejects the field on every model. Verdicts may differ between runs.
     try:
         resp = agent._get_client().messages.create(
             model=config.EVAL_JUDGE_MODEL, max_tokens=config.EVAL_JUDGE_MAX_TOKENS,
-            temperature=0, system=JUDGE_PROMPT,
-            messages=[{"role": "user", "content": user}])
-    except Exception:
-        return {"pass": False, "reason": "api_error"}, 0.0
+            system=JUDGE_PROMPT, messages=[{"role": "user", "content": user}])
+    except Exception as e:
+        return {"pass": False, "reason": f"api_error: {error_text(e)}"}, 0.0
     p_in, p_out = agent.PRICES.get(config.EVAL_JUDGE_MODEL, (3.00, 15.00))
     cost = (resp.usage.input_tokens * p_in + resp.usage.output_tokens * p_out) / 1e6
     text = "".join(b.text for b in resp.content if b.type == "text")
@@ -195,7 +212,7 @@ def run_case(case: dict, layers) -> dict:
             run.finish(result, result["answer"])
             trace_id = run.trace_id
     except Exception as e:       # one broken case must not stop the run
-        error = f"{type(e).__name__}: {e}"
+        error = error_text(e)
         result = {"answer": "", "outcome": "runner_error", "trace": [],
                   "cost_usd": agent.cost_usd()}
 
@@ -266,6 +283,7 @@ def run_suite(cases: list, budget_usd: float, only: str = None, trace: str = "of
                        "agent_model": config.MODEL,
                        "layer4_judge_model": config.JUDGE_MODEL,
                        "eval_judge_model": config.EVAL_JUDGE_MODEL,
+                       "eval_judge_temperature": "default",
                        "data": DATA, "data_variant": DATA_VARIANT,
                        "layers": layers.level,
                        "git_commit": _git("rev-parse", "HEAD"),
@@ -340,6 +358,8 @@ def print_table(run: dict):
         print(f"{r['id']:<34} {'ok' if r['tools_pass'] else 'FAIL':<5} "
               f"{'ok' if r['content_pass'] else 'FAIL':<7} ${cost:>7.4f}  "
               f"{' '.join(reason.split())[:60]}")
+        if r["content_reason"].startswith("api_error"):      # show it in full
+            print(f"      {r['content_reason']}")
     s = run["summary"]
     print(f"\ncases {s['cases_run']}{'' if s['complete'] else ' (INCOMPLETE)'} · "
           f"content_score {s['content_score']:.2f} · tool_accuracy {s['tool_accuracy']:.2f} · "
