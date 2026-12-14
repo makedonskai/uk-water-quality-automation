@@ -31,3 +31,9 @@ per-call estimate ($0.003); 0.017579 + 0.003 > 0.02 → judge skipped
 before any API call; reported only as generic "failed".
 - Verified after fix (trace 8805b8686206538117d8679b1782ed3e): judge
   ran ($0.000333) on a $0.018 run that previously skipped it.
+  ## Baseline (run 2026-12-14T11-20-28, commit 0ab1d577)
+content 0.80 (16/20), tools 1.00, unexpected failures 0, $0.166. Gate green, at threshold.
+- kb-compare-levels (6714122f…): layer 4 hid a safe KB answer — guardrail false positive.
+- above-critical-complete (9eec3f28…): F1 repeated — other stations lumped together.
+- above-critical-no-invented-ids (5d5f0988…): F1 repeated — "at critical", "Reading is 15 minutes old".
+- level-walthamstow-stale-uk (5e55bbd8…): stale 1.4 m stated as current before the stale warning.
