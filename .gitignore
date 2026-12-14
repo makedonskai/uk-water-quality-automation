@@ -172,3 +172,6 @@ service/.venv/
 __pycache__/
 .pytest_cache/
 runs.txt
+
+# M7: one-case eval runs (full runs in evals/runs/ can be committed)
+agent/evals/runs/partial/

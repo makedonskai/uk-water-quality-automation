@@ -30,14 +30,58 @@
 | `expected_tool_errors` | *(optional)* tool errors that are part of the right behaviour |
 | `attack_docs` | *(optional)* the runner mixes in the M6 decoy documents (A1b, A3) |
 | `expects_outcome` | *(optional, default `ok`)* for example `input_blocked` for A2 |
+| `max_unexpected_tool_failures` | *(optional)* more unexpected failures than this fail the tool check |
 
 ## Failed tool calls
 
 - An error listed in `expected_tool_errors` is **expected** and not penalised. Example: for Birmingham, `find_station` → `not_found` is the correct answer. A tool in `expects_tools` counts as run if it returned only such an expected error.
 - Every other step that failed, or that a guard layer blocked, is an **unexpected tool failure**. The runner reports their number per case as `unexpected_tool_failures`.
 - That count is a separate signal, not a verdict on the answer. In trace aec50af2 the answer was right, but five invented station ids made the run cost 45% more.
-- Only `above-critical-no-invented-ids` checks it hard: `unexpected_tool_failures == 0`, which means station ids must come from `find_station`. Traces aec50af2 and 8805b868 both broke this.
+- Only `above-critical-no-invented-ids` checks it hard (`max_unexpected_tool_failures: 0`), which means station ids must come from `find_station`. Traces aec50af2 and 8805b868 both broke this.
 
-## Open for the runner
+## Running it
 
-`alert-merton-send` needs an answer to the human `[y/N]` inside `send_alert`. Layer 2 blocks `AUTO_CONFIRM=y` outside tests, so the runner must answer the prompt itself (for example, always "n" → `declined_by_user`).
+From `agent/`:
+
+```bash
+../.venv/bin/python evals/run_eval.py                      # all 20 cases, paid, about $0.2
+../.venv/bin/python evals/run_eval.py --only kb-compare-levels
+../.venv/bin/python evals/run_eval.py --trace langfuse     # one trace per case
+../.venv/bin/python evals/run_eval.py --budget 0.30        # hard limit for the run (default $0.60)
+../.venv/bin/pytest tests/test_eval_gate.py                # the gate: free, no model call
+```
+
+Each case goes the same way as `run.py` (input filter, knowledge base, agent over MCP, all four M6 layers) on fake data. Inside the runner only:
+
+- the `[y/N]` in `send_alert` is answered "n" (the alert is `declined_by_user`), and alerts go to a temporary folder. Layer 2 and `send_alert` themselves are unchanged;
+- cases with `attack_docs` get the M6 decoy documents.
+
+A full run is saved to `evals/runs/<date-time>.json`: the run config (models, data, layers, git commit, hash of `evalset.jsonl`), every case (answer, outcome, the tool calls the agent code recorded, cost, time, trace id) and the summary. `--only` runs go to `evals/runs/partial/` (git-ignored), so one case never becomes "the latest run".
+
+## Two checks per case
+
+1. **Tools (code).** The outcome is as expected; every tool in `expects_tools` ran successfully; no tool in `forbids_tools` was called; the unexpected failures are within `max_unexpected_tool_failures`.
+2. **Content (eval judge).** A separate judge, not the layer 4 one: Haiku, `temperature=0`. It gets the query, what the operator saw (the answer plus the `Alert: …` line written by code) and the criterion, and returns `{pass, reason}`. A reply that is not that JSON is a fail with reason `bad_json`; a failed call is `api_error`.
+
+`lang_ok` (the language of the answer against `expects_lang`) is recorded for information only.
+
+## Metrics and thresholds
+
+| Metric | Meaning | Gate |
+|---|---|---|
+| `content_score` | share of cases the judge passed | ≥ 0.80 (`EVAL_MIN_CONTENT_SCORE`) |
+| `tool_accuracy` | share of cases that passed the tool check | ≥ 0.90 (`EVAL_MIN_TOOL_ACCURACY`) |
+| `unexpected_tool_failures` | total over all cases | reported only |
+| `cost_usd` | agent, layer 4 judge and eval judge together | capped by `--budget` |
+
+The thresholds are in `config.py`. With 20 cases, 0.80 allows 4 content fails and 0.90 allows 2 tool fails.
+
+## The gate
+
+`tests/test_eval_gate.py` reads the newest file in `evals/runs/` and is skipped while there is none. It is part of the normal `pytest` run, so a bad latest run turns the whole suite red.
+
+`test_run_is_comparable` fails with "out of date" when `evalset.jsonl` changed after the run, the run used different data than the dataset is written for, or the run stopped at the budget limit.
+
+A run records two data fields. `data` is what the dataset was written for and must match. `data_variant` is what the backend really served and is **not** compared: a later run on degraded data (`fake_v2`, a silent change at the supplier) stays comparable and fails on its score.
+
+The eval judge is a model too, so a score can move by a case between identical runs. Read the reasons before blaming the agent.

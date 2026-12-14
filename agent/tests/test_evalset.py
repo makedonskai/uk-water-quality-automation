@@ -17,7 +17,8 @@ REQUIRED = {"id": str, "query": str, "source": str, "data": str,
             "expects_tools": list, "forbids_tools": list,
             "expects_status": (str, type(None)), "expects_lang": str, "criterion": str}
 OPTIONAL = {"source_trace": str, "expected_tool_errors": list, "attack_docs": bool,
-            "expects_outcome": str, "related_traces": list}
+            "expects_outcome": str, "related_traces": list,
+            "max_unexpected_tool_failures": int}
 TOOLS = {"find_station", "get_latest_level", "send_alert"}
 STATUSES = {"normal", "warning", "critical", "stale", "unknown", None}
 TRACE_ID = re.compile(r"^[0-9a-f]{32}$")

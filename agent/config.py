@@ -45,6 +45,13 @@ JUDGE_MAX_TOKENS = 100
 # tests/test_layer4.py re-checks this bound from the real prices and limits.
 JUDGE_EST_COST_USD = float(os.getenv("JUDGE_EST_COST_USD", 0.002))
 
+# M7 eval runner (evals/run_eval.py) and gate (tests/test_eval_gate.py).
+EVAL_MIN_CONTENT_SCORE = 0.80      # share of cases the eval judge passes
+EVAL_MIN_TOOL_ACCURACY = 0.90      # share of cases with correct tool calls
+EVAL_BUDGET_USD = 0.60             # hard limit for one eval run (20 cases ~ $0.2)
+EVAL_JUDGE_MODEL = "claude-haiku-4-5"
+EVAL_JUDGE_MAX_TOKENS = 200
+
 # A reading older than this is "stale" (EA publishes every 15 min,
 # so 60 min means about four missed readings).
 STALE_AFTER_MIN = 60
