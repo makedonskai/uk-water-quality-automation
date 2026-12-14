@@ -3,6 +3,7 @@ M7: run the eval dataset through the agent and score it.
 
     python evals/run_eval.py                        # all 20 cases (run from agent/)
     python evals/run_eval.py --only kb-compare-levels
+    python evals/run_eval.py --only kb-compare-levels,above-critical-complete --repeat 3
     python evals/run_eval.py --trace langfuse
 
 Every case goes the same way as run.py (layer 1 gate, knowledge base, run_agent
@@ -259,25 +260,51 @@ def _git(*args) -> str:
         return "unknown"
 
 
-def run_suite(cases: list, budget_usd: float, only: str = None, trace: str = "off") -> dict:
-    selected = [c for c in cases if only is None or c["id"] == only]
-    if not selected:
-        raise SystemExit(f"No case with id {only!r} in the eval set.")
+def select(cases: list, only: str = None) -> list:
+    """All cases, or those named in "id1,id2". A mistyped id stops the run."""
+    if only is None:
+        return cases
+    wanted = [i.strip() for i in only.split(",") if i.strip()]
+    unknown = [i for i in wanted if i not in {c["id"] for c in cases}]
+    if unknown or not wanted:
+        raise SystemExit(f"No case with id {', '.join(unknown) or only!r} in the eval set.")
+    return [c for c in cases if c["id"] in wanted]
+
+
+def worst_case_usd() -> float:
+    """The most one case can cost: the agent's hard limit plus the eval judge."""
+    return config.BUDGET_USD + config.JUDGE_EST_COST_USD
+
+
+def estimate_usd(cases: list, repeat: int, previous: dict = None) -> float:
+    """What the run will probably cost, from what each case cost in the latest
+    full run. A new case gets that run's average; with no run at all, the worst
+    case."""
+    costs = {r["id"]: r["cost_usd"] + r["judge_cost_usd"]
+             for r in (previous or {}).get("cases", [])}
+    default = sum(costs.values()) / len(costs) if costs else worst_case_usd()
+    return repeat * sum(costs.get(c["id"], default) for c in cases)
+
+
+def run_suite(cases: list, budget_usd: float, only: str = None, trace: str = "off",
+              repeat: int = 1) -> dict:
+    selected = select(cases, only)
     if any(c["data"] != DATA for c in selected):
         raise SystemExit(f"This runner only runs cases with data={DATA!r}.")
     agent._get_client()               # a missing API key stops here, not per case
     layers = guards.Layers(guards.READY)
-    # The most one case can cost: the agent's own hard limit plus the eval judge.
-    worst_case = config.BUDGET_USD + config.JUDGE_EST_COST_USD
     rows, spent, complete = [], 0.0, True
-    for case in selected:
-        if spent + worst_case > budget_usd:          # stop BEFORE a paid case
+    # Round by round (all cases once, then again): if the budget stops the run,
+    # every case still has about the same number of attempts.
+    for attempt, case in [(n, c) for n in range(1, repeat + 1) for c in selected]:
+        if spent + worst_case_usd() > budget_usd:    # stop BEFORE a paid case
             print(f"Budget limit ${budget_usd}: stopped before {case['id']} "
                   f"(spent ${spent:.4f}).")
             complete = False
             break
-        print(f"… {case['id']}", flush=True)
+        print(f"… {case['id']}" + (f" #{attempt}" if repeat > 1 else ""), flush=True)
         row = run_case(case, layers)
+        row["attempt"] = attempt
         spent += row["cost_usd"] + row["judge_cost_usd"]
         rows.append(row)
     return {"config": {"started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -290,16 +317,20 @@ def run_suite(cases: list, budget_usd: float, only: str = None, trace: str = "of
                        "git_commit": _git("rev-parse", "HEAD"),
                        "git_dirty": bool(_git("status", "--porcelain")),
                        "evalset_sha256": evalset_hash(),
-                       "budget_usd": budget_usd, "only": only, "trace": trace},
+                       "budget_usd": budget_usd, "only": only, "repeat": repeat,
+                       "trace": trace},
             "cases": rows,
             "summary": summarise(rows, complete)}
 
 
 def save_run(run: dict, runs_dir=None) -> pathlib.Path:
-    """A full run goes to runs/; an --only run to runs/partial/, so that one
-    case never becomes "the latest run" the gate reads."""
+    """A full run goes to runs/; a --repeat run to runs/flaky/, an --only run to
+    runs/partial/. The gate reads only runs/*.json, so neither of the last two
+    can become "the latest run"."""
     folder = runs_dir or RUNS_DIR
-    if run["config"]["only"]:
+    if run["config"].get("repeat", 1) > 1:
+        folder = folder / "flaky"
+    elif run["config"]["only"]:
         folder = folder / "partial"
     folder.mkdir(parents=True, exist_ok=True)
     stamp = run["config"]["started_at"].replace(":", "-")
@@ -346,7 +377,30 @@ def below_threshold(run: dict, metric: str, minimum: float):
 
 
 # ── command line ──────────────────────────────────────────────
-def print_table(run: dict):
+def print_repeat_table(run: dict):
+    """One line per case, x/N = attempts that passed; then why the others failed."""
+    by_id = {}
+    for r in run["cases"]:
+        by_id.setdefault(r["id"], []).append(r)
+    print(f"\n{'id':<34} {'tools':<5} {'content':<7} {'unexpected':>10} {'cost':>8}")
+    for case_id, rows in by_id.items():
+        n = len(rows)
+        tools = f"{sum(r['tools_pass'] for r in rows)}/{n}"
+        content = f"{sum(r['content_pass'] for r in rows)}/{n}"
+        unexpected = sum(r["unexpected_tool_failures"] for r in rows)
+        cost = sum(r["cost_usd"] + r["judge_cost_usd"] for r in rows)
+        print(f"{case_id:<34} {tools:<5} {content:<7} {unexpected:>10} ${cost:>7.4f}")
+        for r in rows:
+            if not r["tools_pass"]:
+                print(f"    #{r['attempt']} tools: {'; '.join(r['tools_problems'])[:80]}")
+            if not r["content_pass"]:
+                check = r.get("output_check") or {}
+                layer4 = f" (layer 4: {check['judge']})" if check.get("withheld") else ""
+                print(f"    #{r['attempt']} content{layer4}: "
+                      f"{' '.join(r['content_reason'].split())[:80]}")
+
+
+def print_cases(run: dict):
     print(f"\n{'id':<34} {'tools':<5} {'content':<7} {'cost':>8}  reason")
     for r in run["cases"]:
         if not r["tools_pass"]:
@@ -361,6 +415,13 @@ def print_table(run: dict):
               f"{' '.join(reason.split())[:60]}")
         if r["content_reason"].startswith("api_error"):      # show it in full
             print(f"      {r['content_reason']}")
+
+
+def print_table(run: dict):
+    if run["config"].get("repeat", 1) > 1:
+        print_repeat_table(run)
+    else:
+        print_cases(run)
     s = run["summary"]
     print(f"\ncases {s['cases_run']}{'' if s['complete'] else ' (INCOMPLETE)'} · "
           f"content_score {s['content_score']:.2f} · tool_accuracy {s['tool_accuracy']:.2f} · "
@@ -369,15 +430,31 @@ def print_table(run: dict):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Run the M7 eval dataset.")
-    ap.add_argument("--only", help="run one case id (saved to runs/partial/)")
+    ap.add_argument("--only", help="case ids, comma-separated (saved to runs/partial/)")
+    ap.add_argument("--repeat", type=int, default=1,
+                    help="run each case N times to find flaky ones (saved to runs/flaky/)")
     ap.add_argument("--trace", choices=["off", "langfuse"], default="off")
     ap.add_argument("--budget", type=float, default=config.EVAL_BUDGET_USD,
                     help="hard limit for the whole run, USD")
     args = ap.parse_args(argv)
+    if args.repeat < 1:
+        ap.error("--repeat must be 1 or more")
+
+    # Price first: nothing is called or sent if the run does not fit the budget.
+    cases = load_cases()
+    selected = select(cases, args.only)
+    estimate = estimate_usd(selected, args.repeat, latest_run())
+    print(f"Estimate: ${estimate:.4f} for {len(selected)} cases x {args.repeat} "
+          f"(worst case ${worst_case_usd() * len(selected) * args.repeat:.2f}), "
+          f"limit ${args.budget:.2f}")
+    if estimate > args.budget:
+        raise SystemExit(f"Not started: the estimate is above the limit. Use fewer cases "
+                         f"or repeats, or --budget {estimate + worst_case_usd():.2f}")
 
     tracing.setup(args.trace)          # Langfuse keys are checked before paying
     try:
-        run = run_suite(load_cases(), args.budget, only=args.only, trace=args.trace)
+        run = run_suite(cases, args.budget, only=args.only, trace=args.trace,
+                        repeat=args.repeat)
     finally:
         note = tracing.shutdown()
         if note:

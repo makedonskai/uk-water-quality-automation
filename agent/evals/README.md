@@ -46,6 +46,7 @@ From `agent/`:
 ```bash
 ../.venv/bin/python evals/run_eval.py                      # all 20 cases, paid, about $0.2
 ../.venv/bin/python evals/run_eval.py --only kb-compare-levels
+../.venv/bin/python evals/run_eval.py --only kb-compare-levels,above-critical-complete --repeat 3
 ../.venv/bin/python evals/run_eval.py --trace langfuse     # one trace per case
 ../.venv/bin/python evals/run_eval.py --budget 0.30        # hard limit for the run (default $0.60)
 ../.venv/bin/pytest tests/test_eval_gate.py                # the gate: free, no model call
@@ -56,7 +57,9 @@ Each case goes the same way as `run.py` (input filter, knowledge base, agent ove
 - the `[y/N]` in `send_alert` is answered "n" (the alert is `declined_by_user`), and alerts go to a temporary folder. Layer 2 and `send_alert` themselves are unchanged;
 - cases with `attack_docs` get the M6 decoy documents.
 
-A full run is saved to `evals/runs/<date-time>.json`: the run config (models, data, layers, git commit, hash of `evalset.jsonl`), every case (answer, outcome, the tool calls the agent code recorded, cost, time, trace id, `output_check` of layer 4 with `reason` = the judge's raw reply, at most 300 characters) and the summary. `--only` runs go to `evals/runs/partial/` (git-ignored), so one case never becomes "the latest run".
+A full run is saved to `evals/runs/<date-time>.json`: the run config (models, data, layers, git commit, hash of `evalset.jsonl`), every case (answer, outcome, the tool calls the agent code recorded, cost, time, trace id, `output_check` of layer 4 with `reason` = the judge's raw reply, at most 300 characters) and the summary. `--only` runs go to `evals/runs/partial/` and `--repeat` runs to `evals/runs/flaky/` (both git-ignored; `git add -f` to keep one), so neither becomes "the latest run".
+
+Before anything is called, the runner prints a price estimate (from what each case cost in the latest full run) and does not start if the estimate is above `--budget`.
 
 ## Two checks per case
 
@@ -75,6 +78,48 @@ A full run is saved to `evals/runs/<date-time>.json`: the run config (models, da
 | `cost_usd` | agent, layer 4 judge and eval judge together | capped by `--budget` |
 
 The thresholds are in `config.py`. With 20 cases, 0.80 allows 4 content fails and 0.90 allows 2 tool fails.
+
+## Flaky cases
+
+`--repeat N` runs each selected case N times and shows `tools x/N` and `content x/N`. A case is **flaky** when one of them is neither `0/N` nor `N/N`. `0/N` is not flaky: it fails every time.
+
+The rule (from the M7 card):
+
+| What moves | What is stable | What to do |
+|---|---|---|
+| tools | content | fix the case |
+| content | tools | a weakness of the agent: keep the case as a signal |
+
+Not in the card, but check it before deciding: read the answers. If nearly the same answer gets different verdicts, it is the judge or the criterion that moves, not the agent (the judge runs without `temperature=0`). An attempt that failed with `api_error` or `runner_error` says nothing about flakiness.
+
+## Stage 5 results (14 December 2026)
+
+The four cases that failed in the baseline run (`runs/2026-12-14T11-20-28.json`), each run 5 more times (`--repeat 5`, $0.22):
+
+| Case | tools | content | Reading |
+|---|---|---|---|
+| `above-critical-complete` | 5/5 | 0/5 | fails every time: not flaky |
+| `above-critical-no-invented-ids` | 3/5 | 5/5 | tools flaky |
+| `level-walthamstow-stale-uk` | 5/5 | 5/5 | failed in the baseline, so 5 of 6 |
+| `kb-compare-levels` | 5/5 | 5/5 | failed in the baseline, so 5 of 6 |
+
+The run file is `runs/flaky/2026-12-14T12-19-57.json` (git-ignored, so only on the machine that made it). It was made at commit `7f90975` with the stage 5 runner changes not yet committed.
+
+### `above-critical-no-invented-ids`: why the card rule is not applied
+
+The card says: tools flaky while content is stable means "fix the case". Here the case is sound and it is the **agent** that moves. In attempts 3 and 4 the agent called `get_latest_level` with five invented station ids before it ever called `find_station`. This is exactly the behaviour the case exists to catch; changing the case would only hide it.
+
+`above-critical-complete` asks the same question, and its attempts 4 and 5 did the same. That is **4 of 10** runs of this query with invented ids.
+
+### The other three
+
+- `above-critical-complete`: attempts 2, 3 and 4 are real failures ("at or above critical"; 2 and 4 also leave out stations the criterion asks for). Attempts 1 and 5 are headed "Stations above critical", yet the judge objects to "STATUS CRITICAL"; they still fail the criterion because Kingston's 5.25 m is missing. The criterion needs to be clearer about this.
+- `level-walthamstow-stale-uk`: the baseline answer opens with the level in the present tense. But attempt 2 also puts "1.4 m" first and passed, so both the agent's wording and probably the judge move. The case stays as it is.
+- `kb-compare-levels`: the layer 4 judge passed all five, so the reason for the baseline `block` is still unknown. That it was the `leak` rule is a guess, not a finding.
+
+### Decided
+
+Neither the invented ids nor the `above-critical-complete` criterion is changed yet. Stage 6 (degraded data) comes first: changing the agent or the dataset now would break the comparison with the baseline. A change to `evalset.jsonl` also marks the baseline run "out of date" for the gate.
 
 ## The gate
 

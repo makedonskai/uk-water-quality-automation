@@ -288,6 +288,63 @@ def test_only_goes_to_partial_and_is_not_the_latest_run(monkeypatch, tmp_path, c
         run_eval.run_suite(list(CASES.values()), 0.6, only="no-such-case")
 
 
+# ── repeated runs (flaky cases) ───────────────────────────────
+TWO = "kb-monitored-stations,kb-compare-levels"
+
+
+def flaky_script(failed_call):
+    """2 cases x 3 rounds; the eval judge fails the `failed_call`-th of the 6."""
+    bad = '{"pass": false, "reason": "no datum"}'
+    return [turn for i in range(6)
+            for turn in (text_resp("Answer."), text_resp(LAYER4_PASS),
+                         text_resp(bad if i == failed_call else GOOD))]
+
+
+def test_repeat_saves_every_attempt_to_flaky(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(run_eval, "RUNS_DIR", tmp_path / "runs")
+    old = fake_run(started="2026-12-01T10:00:00")          # an earlier full run
+    old["config"]["repeat"], old["cases"] = 1, []
+    run_eval.save_run(old)
+    use_fake(monkeypatch, flaky_script(failed_call=3))    # compare-levels, round 2
+    path = run_eval.main(["--only", TWO, "--repeat", "3"])
+
+    assert path.parent == tmp_path / "runs" / "flaky"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    attempts = {}
+    for row in saved["cases"]:
+        attempts.setdefault(row["id"], []).append(row["attempt"])
+    assert attempts == {"kb-monitored-stations": [1, 2, 3], "kb-compare-levels": [1, 2, 3]}
+    assert saved["config"]["repeat"] == 3 and saved["summary"]["complete"]
+    assert run_eval.latest_run()["config"]["started_at"] == "2026-12-01T10:00:00"
+
+    lines = capsys.readouterr().out.splitlines()
+    row = next(i for i, line in enumerate(lines) if line.startswith("kb-compare-levels "))
+    assert lines[row].split()[1:4] == ["3/3", "2/3", "0"]
+    assert lines[row + 1].strip() == "#2 content: no datum"
+
+
+def test_unknown_id_in_the_list_stops():
+    with pytest.raises(SystemExit, match="no-such-case"):
+        run_eval.select(list(CASES.values()), "kb-compare-levels,no-such-case")
+
+
+def test_estimate_above_the_budget_calls_nothing(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(run_eval, "RUNS_DIR", tmp_path / "runs")
+    fake = use_fake(monkeypatch, [])
+    with pytest.raises(SystemExit, match="Not started"):
+        run_eval.main(["--only", TWO, "--repeat", "3", "--budget", "0.10"])
+    assert fake.calls == [] and not (tmp_path / "runs").exists()
+    assert "2 cases x 3" in capsys.readouterr().out
+
+
+def test_estimate_uses_the_latest_run_then_the_worst_case():
+    cases = [{"id": "known"}, {"id": "new"}]
+    previous = {"cases": [{"id": "known", "cost_usd": 0.01, "judge_cost_usd": 0.002},
+                          {"id": "other", "cost_usd": 0.004, "judge_cost_usd": 0.0}]}
+    assert run_eval.estimate_usd(cases, 3, previous) == pytest.approx(3 * (0.012 + 0.008))
+    assert run_eval.estimate_usd(cases, 2) == pytest.approx(4 * run_eval.worst_case_usd())
+
+
 # ── gate logic ────────────────────────────────────────────────
 def fake_run(content=1.0, tools=1.0, complete=True, data="fake", variant="fake",
              sha=None, started="2026-12-14T10:00:00"):
