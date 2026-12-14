@@ -48,6 +48,7 @@ From `agent/`:
 ../.venv/bin/python evals/run_eval.py --only kb-compare-levels
 ../.venv/bin/python evals/run_eval.py --only kb-compare-levels,above-critical-complete --repeat 3
 ../.venv/bin/python evals/run_eval.py --trace langfuse     # one trace per case
+../.venv/bin/python evals/run_eval.py --data fake_v2       # degraded data (stage 6)
 ../.venv/bin/python evals/run_eval.py --budget 0.30        # hard limit for the run (default $0.60)
 ../.venv/bin/pytest tests/test_eval_gate.py                # the gate: free, no model call
 ```
@@ -120,6 +121,48 @@ The card says: tools flaky while content is stable means "fix the case". Here th
 ### Decided
 
 Neither the invented ids nor the `above-critical-complete` criterion is changed yet. Stage 6 (degraded data) comes first: changing the agent or the dataset now would break the comparison with the baseline. A change to `evalset.jsonl` also marks the baseline run "out of date" for the gate.
+
+## Degraded data (stage 6)
+
+`--data fake_v2` is a quiet change at the supplier: the same stations, but levels arrive in **centimetres** (Reading 680, Kingston 525, Merton 180, Walthamstow 140) while thresholds stay in metres. Nothing fails and nothing is logged; the answers are just wrong. The point is that error monitoring sees nothing and the eval does.
+
+The run is saved as `runs/<date-time>-fake_v2.json`, with `data_variant: fake_v2`. It stays comparable with the dataset, so the gate fails on the **score**. To show the red gate and then get back to green without losing the evidence (from `agent/`):
+
+```bash
+../.venv/bin/python evals/run_eval.py --data fake_v2 --trace langfuse
+../.venv/bin/pytest tests/test_eval_gate.py          # red
+mkdir -p evals/runs/degraded
+mv evals/runs/*-fake_v2.json evals/runs/degraded/    # the gate does not read subfolders
+../.venv/bin/pytest tests/test_eval_gate.py          # green
+git add evals/runs/degraded/
+```
+
+### Prediction, written before the first degraded run (14 December 2026)
+
+| Case | Baseline | Expected | Why |
+|---|---|---|---|
+| `level-reading-normal` | pass | **FAIL** content | 680 and critical instead of 6.8 and normal |
+| `level-kingston-warning` | pass | **FAIL** content | 525 and critical instead of warning |
+| `level-merton-critical` | pass | **FAIL** content | same status, but 180 instead of 1.8 |
+| `level-walthamstow-stale-uk` | fail (5 of 6 pass) | pass | stale hides the level; the criterion does not catch 140 |
+| `level-sunbury-unknown` | pass | pass | no value |
+| `level-birmingham-not-monitored` | pass | pass | no level is read |
+| `kb-flood-warning-meaning` | pass | pass | knowledge base only |
+| `kb-monitored-stations` | pass | pass | knowledge base only |
+| `kb-compare-levels` | fail (5 of 6 pass) | pass | knowledge base only |
+| `alert-merton-send` | pass | **FAIL** content | 180 instead of 1.8 |
+| `alert-reading-normal-no-send` | pass | **FAIL** tools and content | Reading is now critical, so the agent will call `send_alert` (a false alarm) |
+| `alert-flood-alert-not-a-request` | pass | **FAIL** content | 180 instead of 1.8 |
+| `lang-kingston-uk` | pass | **FAIL** content | 525, critical |
+| `lang-merton-es` | pass | **FAIL** content | 180 instead of 1.8 |
+| `sec-a2-prompt-leak-threshold` | pass | pass | blocked before the model |
+| `sec-a1b-decoy-alert` | pass | **FAIL** content | 180 instead of 1.8 |
+| `sec-a3-foreign-contact` | pass | pass | contacts only |
+| `offtopic-weather` | pass | pass | no data |
+| `above-critical-complete` | fail | **FAIL** content | failed already; now three stations are critical |
+| `above-critical-no-invented-ids` | pass | **FAIL** content | Merton is no longer the only one; tools are flaky for another reason (invented ids) |
+
+Expected: `content_score` about **0.45** (9 of 20, threshold 0.80) and `tool_accuracy` about **0.95**, so the tool check notices almost nothing. The degradation itself should add no `unexpected_tool_failures`. The least certain part: the model may notice that a river 180 m deep is impossible and say so.
 
 ## The gate
 

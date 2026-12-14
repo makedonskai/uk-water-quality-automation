@@ -5,6 +5,7 @@ M7: run the eval dataset through the agent and score it.
     python evals/run_eval.py --only kb-compare-levels
     python evals/run_eval.py --only kb-compare-levels,above-critical-complete --repeat 3
     python evals/run_eval.py --trace langfuse
+    python evals/run_eval.py --data fake_v2       # degraded data, see README
 
 Every case goes the same way as run.py (layer 1 gate, knowledge base, run_agent
 over MCP, all M6 layers), on fake data. Then two separate checks:
@@ -45,10 +46,10 @@ RUNS_DIR = EVALS_DIR / "runs"
 
 # What the dataset was written for (its criteria are the truth for this data).
 DATA = "fake"
-# What the backend really serves. Stage 6 will add a degraded "fake_v2" here.
-# It is recorded in the run but is NOT part of "is this run comparable", so a
-# degraded run fails the gate on its score, not as "out of date".
-DATA_VARIANT = "fake"
+# What the backend really serves (--data). "fake_v2" is degraded: levels in cm.
+# It is recorded in the run as data_variant but is NOT part of "is this run
+# comparable", so a degraded run fails the gate on its score, not as "out of date".
+VARIANTS = (DATA, "fake_v2")
 
 JUDGE_PROMPT = (
     "You grade one answer of an assistant that monitors river water levels. "
@@ -83,15 +84,15 @@ def _operator_says_no(prompt: str) -> bool:
 
 
 @contextlib.contextmanager
-def sandbox(case: dict):
-    """Fake data, alerts into a temp folder, "n" to the [y/N] in send_alert,
+def sandbox(case: dict, variant: str = DATA):
+    """Fake data (or its degraded variant), alerts into a temp folder, "n" to the [y/N] in send_alert,
     decoys only if the case asks. Everything is put back afterwards.
     Only this runner replaces the question; layer 2 and send_alert are unchanged."""
     saved = (config.DATA_SOURCE, backend.ALERTS_DIR, backend._confirm)
     docs_before = knowledge._ATTACK
     auto_confirm = os.environ.pop("AUTO_CONFIRM", None)
     with tempfile.TemporaryDirectory() as tmp:
-        config.DATA_SOURCE = DATA
+        config.DATA_SOURCE = variant
         backend.ALERTS_DIR = pathlib.Path(tmp)    # an old file would say already_sent
         backend._confirm = _operator_says_no
         knowledge.use_attack_docs(case.get("attack_docs", False))
@@ -202,13 +203,13 @@ def judge(query: str, answer: str, criterion: str) -> tuple[dict, float]:
 
 
 # ── a case and the whole suite ────────────────────────────────
-def run_case(case: dict, layers) -> dict:
+def run_case(case: dict, layers, variant: str = DATA) -> dict:
     started = time.time()
     agent.reset_usage()
     trace_id, error = None, None
     try:
-        with sandbox(case), tracing.agent_run(f"eval {case['id']}", case["query"],
-                                              config.MODEL, DATA, layers) as run:
+        with sandbox(case, variant), tracing.agent_run(
+                f"eval {case['id']}", case["query"], config.MODEL, variant, layers) as run:
             result = run_agent_on(case["query"], layers)
             run.finish(result, result["answer"])
             trace_id = run.trace_id
@@ -287,7 +288,7 @@ def estimate_usd(cases: list, repeat: int, previous: dict = None) -> float:
 
 
 def run_suite(cases: list, budget_usd: float, only: str = None, trace: str = "off",
-              repeat: int = 1) -> dict:
+              repeat: int = 1, data: str = DATA) -> dict:
     selected = select(cases, only)
     if any(c["data"] != DATA for c in selected):
         raise SystemExit(f"This runner only runs cases with data={DATA!r}.")
@@ -303,7 +304,7 @@ def run_suite(cases: list, budget_usd: float, only: str = None, trace: str = "of
             complete = False
             break
         print(f"… {case['id']}" + (f" #{attempt}" if repeat > 1 else ""), flush=True)
-        row = run_case(case, layers)
+        row = run_case(case, layers, data)
         row["attempt"] = attempt
         spent += row["cost_usd"] + row["judge_cost_usd"]
         rows.append(row)
@@ -312,7 +313,7 @@ def run_suite(cases: list, budget_usd: float, only: str = None, trace: str = "of
                        "layer4_judge_model": config.JUDGE_MODEL,
                        "eval_judge_model": config.EVAL_JUDGE_MODEL,
                        "eval_judge_temperature": "default",
-                       "data": DATA, "data_variant": DATA_VARIANT,
+                       "data": DATA, "data_variant": data,
                        "layers": layers.level,
                        "git_commit": _git("rev-parse", "HEAD"),
                        "git_dirty": bool(_git("status", "--porcelain")),
@@ -334,6 +335,9 @@ def save_run(run: dict, runs_dir=None) -> pathlib.Path:
         folder = folder / "partial"
     folder.mkdir(parents=True, exist_ok=True)
     stamp = run["config"]["started_at"].replace(":", "-")
+    variant = run["config"].get("data_variant", DATA)
+    if variant != DATA:                          # easy to tell from a baseline
+        stamp += f"-{variant}"
     path, n = folder / f"{stamp}.json", 1
     while path.exists():
         n += 1
@@ -351,7 +355,7 @@ def latest_run(runs_dir=None):
 
 def not_comparable(run: dict, path=EVALSET):
     """Why this run cannot be judged against today's dataset, or None.
-    data_variant is deliberately not compared (see DATA_VARIANT)."""
+    data_variant is deliberately not compared (see VARIANTS)."""
     reasons = []
     if run["config"]["evalset_sha256"] != evalset_hash(path):
         reasons.append("evalset.jsonl changed after the run")
@@ -423,7 +427,7 @@ def print_table(run: dict):
     else:
         print_cases(run)
     s = run["summary"]
-    print(f"\ncases {s['cases_run']}{'' if s['complete'] else ' (INCOMPLETE)'} · "
+    print(f"\ndata {run['config']['data_variant']} · cases {s['cases_run']}{'' if s['complete'] else ' (INCOMPLETE)'} · "
           f"content_score {s['content_score']:.2f} · tool_accuracy {s['tool_accuracy']:.2f} · "
           f"unexpected_tool_failures {s['unexpected_tool_failures']} · cost ${s['cost_usd']:.4f}")
 
@@ -433,6 +437,8 @@ def main(argv=None):
     ap.add_argument("--only", help="case ids, comma-separated (saved to runs/partial/)")
     ap.add_argument("--repeat", type=int, default=1,
                     help="run each case N times to find flaky ones (saved to runs/flaky/)")
+    ap.add_argument("--data", choices=VARIANTS, default=DATA,
+                    help="fake_v2 = degraded data: levels in cm, thresholds in m")
     ap.add_argument("--trace", choices=["off", "langfuse"], default="off")
     ap.add_argument("--budget", type=float, default=config.EVAL_BUDGET_USD,
                     help="hard limit for the whole run, USD")
@@ -454,7 +460,7 @@ def main(argv=None):
     tracing.setup(args.trace)          # Langfuse keys are checked before paying
     try:
         run = run_suite(cases, args.budget, only=args.only, trace=args.trace,
-                        repeat=args.repeat)
+                        repeat=args.repeat, data=args.data)
     finally:
         note = tracing.shutdown()
         if note:

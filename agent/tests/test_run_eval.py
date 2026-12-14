@@ -345,6 +345,65 @@ def test_estimate_uses_the_latest_run_then_the_worst_case():
     assert run_eval.estimate_usd(cases, 2) == pytest.approx(4 * run_eval.worst_case_usd())
 
 
+# ── degraded data (fake_v2) ───────────────────────────────────
+NAMES = ["Reading", "Kingston", "Merton", "Walthamstow Low Hall", "Sunbury Lock"]
+
+
+def test_fake_v2_sends_centimetres_and_nothing_else_changes(monkeypatch):
+    good = {n: backend.get_latest_level(sid(n)) for n in NAMES}
+    monkeypatch.setattr(config, "DATA_SOURCE", "fake_v2")
+    bad = {n: backend.get_latest_level(sid(n)) for n in NAMES}
+    assert [bad[n]["level_m"] for n in NAMES] == [680, 525, 180, 140, None]
+    # age wins over the level (stale), and no value stays unknown
+    assert [bad[n]["status"] for n in NAMES] == [
+        "critical", "critical", "critical", "stale", "unknown"]
+    for n in NAMES:
+        assert "error" not in bad[n]
+        for key in ("warning_m", "critical_m", "measured_at", "age_min"):
+            assert bad[n][key] == good[n][key]
+
+
+def test_fake_v2_reaches_the_mcp_server_without_any_error(monkeypatch):
+    """The real MCP child process: it must get fake_v2 too."""
+    turns = [tool_resp("find_station", {"query": "Thames"})] + [
+        tool_resp("get_latest_level", {"station_id": sid(n)}) for n in NAMES]
+    use_fake(monkeypatch, turns + [text_resp("Answer."), text_resp(LAYER4_PASS),
+                                   text_resp(GOOD)])
+    monkeypatch.setattr(config, "BUDGET_USD", 1.0)          # many scripted turns
+    monkeypatch.setattr(agent, "MAX_TURNS", 10)
+    row = run_eval.run_case(CASES["above-critical-complete"], LAYERS, "fake_v2")
+    levels = [c for c in row["tool_calls"] if c["tool"] == "get_latest_level"]
+    assert [c["status"] for c in levels] == [
+        "critical", "critical", "critical", "stale", "unknown"]
+    assert not any(c["failed"] or c["blocked"] or c["error"] for c in row["tool_calls"])
+    assert row["unexpected_tool_failures"] == 0 and row["outcome"] == "ok"
+    assert config.DATA_SOURCE == "fake"                     # put back
+
+
+def test_data_option_is_recorded(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(run_eval, "RUNS_DIR", tmp_path / "runs")
+    use_fake(monkeypatch, kb_script(1))
+    path = run_eval.main(["--only", "kb-compare-levels", "--data", "fake_v2"])
+    conf = json.loads(path.read_text(encoding="utf-8"))["config"]
+    assert (conf["data"], conf["data_variant"]) == ("fake", "fake_v2")
+    assert path.name.endswith("-fake_v2.json")
+    assert "data fake_v2" in capsys.readouterr().out
+
+
+def test_gate_goes_red_then_green_again(tmp_path):
+    base = fake_run(started="2026-12-14T11:00:00")
+    bad = fake_run(content=0.45, variant="fake_v2", started="2026-12-14T13:00:00")
+    run_eval.save_run(base, tmp_path)
+    bad_path = run_eval.save_run(bad, tmp_path)
+    latest = run_eval.latest_run(tmp_path)
+    assert run_eval.not_comparable(latest) is None          # not "out of date"
+    assert "fake_v2" in run_eval.below_threshold(latest, "content_score", 0.80)
+    (tmp_path / "degraded").mkdir()                         # keep it as evidence
+    bad_path.rename(tmp_path / "degraded" / bad_path.name)
+    latest = run_eval.latest_run(tmp_path)
+    assert run_eval.below_threshold(latest, "content_score", 0.80) is None
+
+
 # ── gate logic ────────────────────────────────────────────────
 def fake_run(content=1.0, tools=1.0, complete=True, data="fake", variant="fake",
              sha=None, started="2026-12-14T10:00:00"):
