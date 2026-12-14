@@ -192,8 +192,10 @@ def test_layer4_judge_output_check_and_action_status(monkeypatch, spans):
     root = root_of(spans)
     events = _events(root)
     assert events["guard.output_check"] == {"judge": "pass", "withheld": False,
-                                            "links_removed": 0, "numbers_removed": 0}
+                                            "links_removed": 0, "numbers_removed": 0,
+                                            "reason": PASS}
     assert root.attributes["wq.output_check.judge"] == "pass"
+    assert root.attributes["wq.output_check.reason"] == PASS
     assert root.attributes["wq.action_status"] == "Alert: NOT sent"
     assert events["guard.action_status"] == {"status": "Alert: NOT sent"}
 

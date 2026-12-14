@@ -56,7 +56,7 @@ Each case goes the same way as `run.py` (input filter, knowledge base, agent ove
 - the `[y/N]` in `send_alert` is answered "n" (the alert is `declined_by_user`), and alerts go to a temporary folder. Layer 2 and `send_alert` themselves are unchanged;
 - cases with `attack_docs` get the M6 decoy documents.
 
-A full run is saved to `evals/runs/<date-time>.json`: the run config (models, data, layers, git commit, hash of `evalset.jsonl`), every case (answer, outcome, the tool calls the agent code recorded, cost, time, trace id) and the summary. `--only` runs go to `evals/runs/partial/` (git-ignored), so one case never becomes "the latest run".
+A full run is saved to `evals/runs/<date-time>.json`: the run config (models, data, layers, git commit, hash of `evalset.jsonl`), every case (answer, outcome, the tool calls the agent code recorded, cost, time, trace id, `output_check` of layer 4 with `reason` = the judge's raw reply, at most 300 characters) and the summary. `--only` runs go to `evals/runs/partial/` (git-ignored), so one case never becomes "the latest run".
 
 ## Two checks per case
 

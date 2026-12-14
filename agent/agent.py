@@ -16,6 +16,7 @@ import json
 import time
 from config import (API_KEY, MODEL, MAX_TOKENS, MAX_TURNS, BUDGET_USD,
                     JUDGE_EST_COST_USD, JUDGE_MAX_TOKENS, JUDGE_MODEL,
+                    JUDGE_REASON_CHARS,
                     SYSTEM_PROMPT)
 from backend import dispatch, TOOLS
 from guards import (JudgeBudgetExceeded, action_status, allowed_tools,
@@ -162,6 +163,21 @@ def _mcp_unavailable(trace, failures, turns, started, error):
                    error=str(error))
 
 
+def _keep_reply(call, log: list):
+    """The same judge call, but its raw reply is also kept in `log`. The judge
+    prompt asks for no reason field, so the reply is the only "why" there is.
+    A failed call leaves the error type (never the message)."""
+    def kept(system, text):
+        try:
+            reply = call(system, text)
+        except Exception as e:
+            log.append(type(e).__name__)
+            raise                        # guards.py decides what it means
+        log.append(reply)
+        return reply
+    return kept
+
+
 async def _agent_loop(query, system, tools, dispatch_fn, budget_usd,
                       layers=None) -> dict:
     # dispatch_fn може бути звичайною або async функцією.
@@ -213,8 +229,10 @@ async def _agent_loop(query, system, tools, dispatch_fn, budget_usd,
             text = "".join(b.text for b in resp.content if b.type == "text").strip()
             extra = {}
             if layers is not None and layers.output:        # layer 4
+                replies = []
                 text, extra["output_check"] = check_output(
-                    text, trace, _judge_caller(budget_usd))
+                    text, trace, _keep_reply(_judge_caller(budget_usd), replies))
+                extra["output_check"]["reason"] = "".join(replies)[:JUDGE_REASON_CHARS]
             return _result(text, "ok",
                            trace, failures, turn + 1, started, **extra)
 

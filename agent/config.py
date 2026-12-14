@@ -35,6 +35,7 @@ MAX_REASON_CHARS = int(os.getenv("MAX_REASON_CHARS", 200))
 JUDGE_MODEL = os.getenv("JUDGE_MODEL", "claude-haiku-4-5")
 # The judge replies with one short JSON object.
 JUDGE_MAX_TOKENS = 100
+JUDGE_REASON_CHARS = 300   # how much of the judge's reply is recorded
 # Upper bound of ONE judge call (M7, trace aec50af2: the agent's $0.003 estimate
 # was used for the judge too, and the judge was skipped). Haiku, $1/$5 per Mtok:
 #   in  <= judge prompt (~150 tok) + <answer> wrapper + answer (<= MAX_TOKENS,

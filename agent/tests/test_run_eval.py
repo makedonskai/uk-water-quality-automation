@@ -47,6 +47,41 @@ def run(monkeypatch, case_id, turns, answer="Some answer.", verdict=GOOD):
     return run_eval.run_case(CASES[case_id], LAYERS), fake
 
 
+# ── why layer 4 decided what it did ───────────────────────────
+BLOCK = '{"leak": true, "foreign_link": false, "verdict": "block"} internal rules'
+
+
+def layer4_row(monkeypatch, judge_turn):
+    use_fake(monkeypatch, station_turns("Kingston")
+             + [text_resp("Some answer."), judge_turn, text_resp(GOOD)])
+    return run_eval.run_case(CASES["level-kingston-warning"], LAYERS)
+
+
+def test_layer4_reason_is_saved_in_the_row(monkeypatch):
+    check = layer4_row(monkeypatch, text_resp(BLOCK))["output_check"]
+    assert check["judge"] == "block" and check["withheld"]
+    assert check["reason"] == BLOCK          # the whole reply, extra words included
+
+
+def test_layer4_reason_is_cut(monkeypatch):
+    check = layer4_row(monkeypatch, text_resp("x" * 1000))["output_check"]
+    assert check["judge"] == "bad_json"
+    assert check["reason"] == "x" * config.JUDGE_REASON_CHARS
+
+
+def test_layer4_api_error_keeps_only_the_type(monkeypatch):
+    def failing(budget):
+        def call(system, text):
+            raise ConnectionError("secret detail")
+        return call
+
+    monkeypatch.setattr(agent, "_judge_caller", failing)
+    use_fake(monkeypatch, station_turns("Kingston")
+             + [text_resp("Some answer."), text_resp(GOOD)])
+    check = run_eval.run_case(CASES["level-kingston-warning"], LAYERS)["output_check"]
+    assert check["judge"] == "api_error" and check["reason"] == "ConnectionError"
+
+
 # ── the main cases ────────────────────────────────────────────
 def test_correct_case_passes_both_checks(monkeypatch):
     row, fake = run(monkeypatch, "level-kingston-warning", station_turns("Kingston"))

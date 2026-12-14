@@ -358,7 +358,8 @@ class _Run:
         if check:
             attrs = {"judge": str(check["judge"]), "withheld": bool(check["withheld"]),
                      "links_removed": int(check["removed"]["links"]),
-                     "numbers_removed": int(check["removed"]["numbers"])}
+                     "numbers_removed": int(check["removed"]["numbers"]),
+                     "reason": str(check.get("reason", ""))}
             for key, value in attrs.items():
                 s.set_attribute(f"wq.output_check.{key}", value)
             s.add_event("guard.output_check", attrs)

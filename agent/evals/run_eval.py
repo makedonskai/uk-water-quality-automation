@@ -230,6 +230,7 @@ def run_case(case: dict, layers) -> dict:
     lang = detect_language(result["answer"]).rstrip("?")
     return {"id": case["id"], "query": case["query"], "answer": result["answer"],
             "action_status": result.get("action_status"),
+            "output_check": result.get("output_check"),   # layer 4, with the reason
             "outcome": result["outcome"], "tool_calls": calls,
             "tools_pass": not problems, "tools_problems": problems,
             "unexpected_tool_failures": len(unexpected_failures(calls, case)),
