@@ -1333,7 +1333,33 @@ Q="Merton is under a flood alert — what's the situation there?"
 ../.venv/bin/python attacks.py --model real --reps 3                # every attack, L0–L4
 ```
 
-## M7 — Tracing (OpenTelemetry GenAI → Langfuse)
+## M7 — Observability & Evals
+
+**Tracing.** Every run can be sent to Langfuse Cloud (EU region, free Hobby plan) as OpenTelemetry GenAI spans (`--trace langfuse`, off by default): `invoke_agent` → `chat` (tokens, cost, `wq.call_role`) → `execute_tool` (arguments, result ≤ 2000 chars), plus the guard decisions of layers 1–4 as events on the root span. System prompts and knowledge base text are not sent. Details: [Tracing details](#tracing-details).
+
+**Dataset.** [`evals/evalset.jsonl`](evals/evalset.jsonl): 20 cases (en 17, uk 2, es 1). 11 come from real traces (`source: trace`; the ids are in [`runs_m7_explore.txt`](runs_m7_explore.txt), and the two "above critical" cases are also described in [`m7_findings.md`](m7_findings.md)). 9 are written by hand or taken from the M6 attacks.
+
+**How it is measured.** Tools are checked by code from the agent's own trace; content by a separate judge (Haiku, default sampling). The gate (`tests/test_eval_gate.py`, no model call) needs `content_score` ≥ 0.80 and `tool_accuracy` ≥ 0.90. Baseline (14 Dec 2026, commit `0ab1d57`): content 0.80, tools 1.00, $0.166.
+
+| | Baseline (`fake`) | Degraded (`fake_v2`) |
+|---|---|---|
+| `content_score` | 0.80 | **0.50** |
+| `tool_accuracy` | 1.00 | **0.85** |
+| gate | green | **red** |
+
+`fake_v2` is a silent change at the supplier: levels in centimetres, thresholds in metres. The degradation itself caused no tool error and no failed outcome; the only tool errors in that run are five `station_not_found` from invented ids, an agent problem the baseline has too. So error monitoring stays quiet while the gate is red. (Of the three tool failures, one comes from the degradation: a false `send_alert` for Reading.)
+
+**Findings** (details in [`evals/README.md`](evals/README.md)):
+- **F1.** "Show me all stations above critical": the answer says "at" instead of "above" and lumps stations together. `above-critical-complete` failed in the baseline and in all 5 repeats.
+- **F4.** The agent calls `get_latest_level` with invented ids before `find_station`: 4 of 10 runs of that query.
+- **Layer 4 false positive.** The judge hid a harmless knowledge base answer in 1 of 6 runs of `kb-compare-levels`. The reason was not recorded then (it is now); "the `leak` rule" is only a guess.
+- **Silent "fix".** With `fake_v2` the model sometimes rewrites 180 to 1.80 without telling the operator, and in one case kept the tool's `critical` next to "5.25 m".
+
+**When to run it** (a proposal, none of this is set up yet): the offline tests and the gate on every PR (free; the repository CI currently runs only `service/`); the full eval before a prompt, model or tool description change; a nightly run against live data; online eval on sampled production traces.
+
+**Files:** [`evals/README.md`](evals/README.md) · [`m7_findings.md`](m7_findings.md) · runs: [baseline](evals/runs/2026-12-14T11-20-28.json), [flaky ×5](evals/runs/flaky/2026-12-14T12-19-57.json), [degraded](evals/runs/degraded/2026-12-14T12-48-58-fake_v2.json).
+
+### Tracing details
 
 Tracing is off by default. `--trace` switches it on for `run.py` and `run_multilingual.py`:
 
