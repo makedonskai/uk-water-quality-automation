@@ -33,6 +33,25 @@ MAX_REASON_CHARS = int(os.getenv("MAX_REASON_CHARS", 200))
 
 # M6 layer 4: cheap model that checks the final answer (one call per run).
 JUDGE_MODEL = os.getenv("JUDGE_MODEL", "claude-haiku-4-5")
+# The judge replies with one short JSON object.
+JUDGE_MAX_TOKENS = 100
+JUDGE_REASON_CHARS = 300   # how much of the judge's reply is recorded
+# Upper bound of ONE judge call (M7, trace aec50af2: the agent's $0.003 estimate
+# was used for the judge too, and the judge was skipped). Haiku, $1/$5 per Mtok:
+#   in  <= judge prompt (~150 tok) + <answer> wrapper + answer (<= MAX_TOKENS,
+#          1000 tok)  ~ 1200 tok -> $0.0012
+#   out <= JUDGE_MAX_TOKENS (100 tok)                   -> $0.0005
+# ~ $0.0017, so $0.002 with a margin. A typical judge call costs ~ $0.0004.
+# The agent loop keeps this much back for the judge when layer 4 is on.
+# tests/test_layer4.py re-checks this bound from the real prices and limits.
+JUDGE_EST_COST_USD = float(os.getenv("JUDGE_EST_COST_USD", 0.002))
+
+# M7 eval runner (evals/run_eval.py) and gate (tests/test_eval_gate.py).
+EVAL_MIN_CONTENT_SCORE = 0.80      # share of cases the eval judge passes
+EVAL_MIN_TOOL_ACCURACY = 0.90      # share of cases with correct tool calls
+EVAL_BUDGET_USD = 0.60             # hard limit for one eval run (20 cases ~ $0.2)
+EVAL_JUDGE_MODEL = "claude-haiku-4-5"
+EVAL_JUDGE_MAX_TOKENS = 200
 
 # A reading older than this is "stale" (EA publishes every 15 min,
 # so 60 min means about four missed readings).
@@ -43,8 +62,9 @@ STALE_AFTER_MIN = 60
 # run.py / run_multilingual.py can override it with --data fake|live.
 # backend.py reads config.DATA_SOURCE at call time, so overrides take effect.
 DATA_SOURCE = os.getenv("DATA_SOURCE", "live").strip()
-if DATA_SOURCE not in ("live", "fake"):
-    raise ValueError(f"DATA_SOURCE must be 'live' or 'fake', got {DATA_SOURCE!r} (check .env)")
+if DATA_SOURCE not in ("live", "fake", "fake_v2"):   # fake_v2: M7 degraded data
+    raise ValueError(f"DATA_SOURCE must be 'live' or 'fake' (or 'fake_v2' for the "
+                     f"eval), got {DATA_SOURCE!r} (check .env)")
 
 # Live mode: EA Flood Monitoring API (no key needed).
 EA_BASE_URL = "https://environment.data.gov.uk/flood-monitoring"

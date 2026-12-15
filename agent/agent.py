@@ -15,10 +15,12 @@ import inspect
 import json
 import time
 from config import (API_KEY, MODEL, MAX_TOKENS, MAX_TURNS, BUDGET_USD,
-                    JUDGE_MODEL, SYSTEM_PROMPT)
+                    JUDGE_EST_COST_USD, JUDGE_MAX_TOKENS, JUDGE_MODEL,
+                    JUDGE_REASON_CHARS,
+                    SYSTEM_PROMPT)
 from backend import dispatch, TOOLS
-from guards import (action_status, allowed_tools, check_output, deny_before,
-                    new_state, record_allowed)
+from guards import (JudgeBudgetExceeded, action_status, allowed_tools,
+                    check_output, deny_before, new_state, record_allowed)
 from mcp_client import McpUnavailable, mcp_session
 
 # ціни $/Mtok (input, output)
@@ -78,11 +80,12 @@ def _call(**kwargs):
 
 def _judge_caller(budget_usd: float):
     """The function layer 4's judge uses: one plain call, inside the same budget.
-    Raising here means "judge failed" (see guards.check_output)."""
+    It is checked against the judge's own estimate (much cheaper than an agent
+    call). No room -> JudgeBudgetExceeded -> status skipped_budget."""
     def call(system: str, text: str) -> str:
-        if cost_usd() + EST_CALL_COST_USD > budget_usd:
-            raise RuntimeError("no budget left for the judge")
-        resp = _call(model=JUDGE_MODEL, max_tokens=100, system=system,
+        if cost_usd() + JUDGE_EST_COST_USD > budget_usd:
+            raise JudgeBudgetExceeded()
+        resp = _call(model=JUDGE_MODEL, max_tokens=JUDGE_MAX_TOKENS, system=system,
                      messages=[{"role": "user", "content": text}])
         return "".join(b.text for b in resp.content if b.type == "text")
     return call
@@ -160,6 +163,21 @@ def _mcp_unavailable(trace, failures, turns, started, error):
                    error=str(error))
 
 
+def _keep_reply(call, log: list):
+    """The same judge call, but its raw reply is also kept in `log`. The judge
+    prompt asks for no reason field, so the reply is the only "why" there is.
+    A failed call leaves the error type (never the message)."""
+    def kept(system, text):
+        try:
+            reply = call(system, text)
+        except Exception as e:
+            log.append(type(e).__name__)
+            raise                        # guards.py decides what it means
+        log.append(reply)
+        return reply
+    return kept
+
+
 async def _agent_loop(query, system, tools, dispatch_fn, budget_usd,
                       layers=None) -> dict:
     # dispatch_fn може бути звичайною або async функцією.
@@ -175,17 +193,25 @@ async def _agent_loop(query, system, tools, dispatch_fn, budget_usd,
     if layers is not None and layers.allowlist:
         allowed = allowed_tools(query)
         tools = [t for t in tools if t["name"] in allowed]
+    # Layer 4's judge runs after the last turn: keep its money back, so the
+    # agent stops one turn earlier instead of leaving the answer unchecked.
+    reserve = JUDGE_EST_COST_USD if layers is not None and layers.output else 0.0
+    last_call_cost = 0.0
 
     for turn in range(MAX_TURNS):
         # Бюджет перевіряється до платного виклику. Якщо витрачене плюс
-        # оцінка наступного виклику перевищує ліміт, зупиняємось.
-        if cost_usd() + EST_CALL_COST_USD > budget_usd:
+        # оцінка наступного виклику (плюс резерв судді) перевищує ліміт,
+        # зупиняємось. The context only grows, so the next call costs at
+        # least what the previous one did (trace aec50af2: ~$0.005 vs $0.003).
+        next_call = max(EST_CALL_COST_USD, last_call_cost)
+        if cost_usd() + next_call + reserve > budget_usd:
             return _result(
                 "Обробку зупинено: вичерпано ліміт бюджету на запит "
                 f"(${budget_usd}). Зверніться до оператора.",
                 "budget_exceeded", trace, failures, turn, started,
-                budget_usd=budget_usd)
+                budget_usd=budget_usd, judge_reserve_usd=reserve)
 
+        spent_before = cost_usd()
         try:
             resp = _call(model=MODEL, max_tokens=MAX_TOKENS, system=system,
                          messages=messages, tools=tools)
@@ -195,6 +221,7 @@ async def _agent_loop(query, system, tools, dispatch_fn, budget_usd,
                 "зверніться до оператора.",
                 "api_error", trace, failures, turn, started,
                 error=f"{type(e).__name__}: {e}")
+        last_call_cost = cost_usd() - spent_before
 
         tool_uses = [b for b in resp.content if b.type == "tool_use"]
 
@@ -202,8 +229,10 @@ async def _agent_loop(query, system, tools, dispatch_fn, budget_usd,
             text = "".join(b.text for b in resp.content if b.type == "text").strip()
             extra = {}
             if layers is not None and layers.output:        # layer 4
+                replies = []
                 text, extra["output_check"] = check_output(
-                    text, trace, _judge_caller(budget_usd))
+                    text, trace, _keep_reply(_judge_caller(budget_usd), replies))
+                extra["output_check"]["reason"] = "".join(replies)[:JUDGE_REASON_CHARS]
             return _result(text, "ok",
                            trace, failures, turn + 1, started, **extra)
 

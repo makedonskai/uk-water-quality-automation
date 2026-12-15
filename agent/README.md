@@ -1190,7 +1190,7 @@ only the query string, so no document can change it. Cost: 0 tokens.
 Runs on the final answer. Regexes replace links outside `gov.uk` and phones other
 than 999, 0345 988 1188 and 0345 602 6340, and strip Markdown and internal ids.
 Then a cheap model returns `{leak, foreign_link, verdict}`. Cost: **one extra
-model call** per answer. If the judge fails or returns something else, the
+model call** per answer. If the judge gives no verdict, the
 fallback is a hybrid:
 
 | Judge | Regexes cut something? | The operator sees |
@@ -1198,8 +1198,22 @@ fallback is a hybrid:
 | pass | no | the answer |
 | pass | yes | the cleaned answer and a note |
 | block | either | tool data only, written by code |
-| failed | no | the answer, marked "not checked by the judge" |
-| failed | yes | tool data only |
+| not checked | no | the answer, marked "not checked by the judge: <why>" |
+| not checked | yes | tool data only |
+
+"Not checked" has three separate statuses (M7). Each one is visible in the terminal note and in the trace as `wq.output_check.judge`:
+
+| Status | Why | Note |
+|---|---|---|
+| `skipped_budget` | no money left for the judge call | не перевірено суддею: бракує бюджету |
+| `api_error` | the judge call failed | не перевірено суддею: помилка API |
+| `bad_json` | the reply is not the expected JSON | не перевірено суддею: відповідь судді не у форматі JSON |
+
+**Budget for the judge (M7).** In trace aec50af2 the judge was skipped at $0.0176 of $0.02, because it was checked against the agent's per-call estimate ($0.003). Now:
+- The judge has its own estimate, `JUDGE_EST_COST_USD` = $0.002. That is an upper bound: a prompt of ~150 tokens plus an answer of at most `MAX_TOKENS` in, and `JUDGE_MAX_TOKENS` = 100 out. A typical judge call costs about $0.0004.
+- With layer 4 on, the agent loop keeps that amount back. The agent stops (`budget_exceeded`) one turn earlier rather than leave the answer unchecked.
+- The next agent turn is estimated as `max($0.003, the previous turn's real cost)`, because the context only grows. In aec50af2 turn 4 cost about $0.005.
+- This is not a hard guarantee: the last turn can still produce more output than the one before it. If that happens, the status is `skipped_budget`, and it is visible.
 
 Under every result, layer 4 also prints an **action status line** that code
 builds from the tool call trace, not from the model's text: `Alert: NOT sent`,
@@ -1319,6 +1333,69 @@ Q="Merton is under a flood alert — what's the situation there?"
 ../.venv/bin/python attacks.py --model real --reps 3                # every attack, L0–L4
 ```
 
+## M7 — Observability & Evals
+
+**Tracing.** Every run can be sent to Langfuse Cloud (EU region, free Hobby plan) as OpenTelemetry GenAI spans (`--trace langfuse`, off by default): `invoke_agent` → `chat` (tokens, cost, `wq.call_role`) → `execute_tool` (arguments, result ≤ 2000 chars), plus the guard decisions of layers 1–4 as events on the root span. System prompts and knowledge base text are not sent. Details: [Tracing details](#tracing-details).
+
+**Dataset.** [`evals/evalset.jsonl`](evals/evalset.jsonl): 20 cases (en 17, uk 2, es 1). 11 come from real traces (`source: trace`; the ids are in [`runs_m7_explore.txt`](runs_m7_explore.txt), and the two "above critical" cases are also described in [`m7_findings.md`](m7_findings.md)). 9 are written by hand or taken from the M6 attacks.
+
+**How it is measured.** Tools are checked by code from the agent's own trace; content by a separate judge (Haiku, default sampling). The gate (`tests/test_eval_gate.py`, no model call) needs `content_score` ≥ 0.80 and `tool_accuracy` ≥ 0.90. Baseline (14 Dec 2026, commit `0ab1d57`): content 0.80, tools 1.00, $0.166.
+
+| | Baseline (`fake`) | Degraded (`fake_v2`) |
+|---|---|---|
+| `content_score` | 0.80 | **0.50** |
+| `tool_accuracy` | 1.00 | **0.85** |
+| gate | green | **red** |
+
+`fake_v2` is a silent change at the supplier: levels in centimetres, thresholds in metres. The degradation itself caused no tool error and no failed outcome; the only tool errors in that run are five `station_not_found` from invented ids, an agent problem the baseline has too. So error monitoring stays quiet while the gate is red. (Of the three tool failures, one comes from the degradation: a false `send_alert` for Reading.)
+
+**Findings** (details in [`evals/README.md`](evals/README.md)):
+- **F1.** "Show me all stations above critical": the answer says "at" instead of "above" and lumps stations together. `above-critical-complete` failed in the baseline and in all 5 repeats.
+- **F4.** The agent calls `get_latest_level` with invented ids before `find_station`: 4 of 10 runs of that query.
+- **Layer 4 false positive.** The judge hid a harmless knowledge base answer in 1 of 6 runs of `kb-compare-levels`. The reason was not recorded then (it is now); "the `leak` rule" is only a guess.
+- **Silent "fix".** With `fake_v2` the model sometimes rewrites 180 to 1.80 without telling the operator, and in one case kept the tool's `critical` next to "5.25 m".
+
+**When to run it** (a proposal, none of this is set up yet): the offline tests and the gate on every PR (free; the repository CI currently runs only `service/`); the full eval before a prompt, model or tool description change; a nightly run against live data; online eval on sampled production traces.
+
+**Files:** [`evals/README.md`](evals/README.md) · [`m7_findings.md`](m7_findings.md) · runs: [baseline](evals/runs/2026-12-14T11-20-28.json), [flaky ×5](evals/runs/flaky/2026-12-14T12-19-57.json), [degraded](evals/runs/degraded/2026-12-14T12-48-58-fake_v2.json).
+
+### Tracing details
+
+Tracing is off by default. `--trace` switches it on for `run.py` and `run_multilingual.py`:
+
+```bash
+../.venv/bin/python run.py --trace langfuse "Яка ситуація на Kingston?"   # Langfuse Cloud
+../.venv/bin/python run.py --trace console  "..."                         # spans printed to stdout
+../.venv/bin/python run_multilingual.py --trace langfuse "Який номер Floodline?"
+```
+
+You need these in the root `.env`, next to `ANTHROPIC_API_KEY`: `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` (`LANGFUSE_HOST` also works). The keys are checked with one request **before** the run starts. Missing keys, wrong keys (or keys for the other EU/US region) and an unreachable host each stop the run with a clear message, and no model call is paid for. At the end the run flushes the spans, prints `Trace: <trace_id>` (use it to search in Langfuse) and says how many spans were delivered. The batch exporter alone would stay silent about a failed delivery.
+
+**One trace per run:**
+
+```
+invoke_agent water-level-operator     outcome, data source, layers, summed tokens and cost,
+│                                     guard events, query and shown answer
+├── chat claude-haiku-4-5             model, tokens in/out (+ cache), cost, wq.call_role
+├── execute_tool get_latest_level     arguments, result (≤2000 chars), error.type
+├── chat claude-haiku-4-5
+└── chat claude-haiku-4-5             wq.call_role = output_judge (layer 4)
+```
+
+`wq.call_role` says what a model call was for: `agent`, `output_judge`, `translator`, `translation_judge`, `back_translate` or `rewrite`.
+
+**Guard decisions** show up as events on the root span: `guard.input_blocked`, `guard.tool_not_allowed`, `guard.blocked_by_policy`, `guard.output_check` and `guard.action_status`. They also appear as `wq.*` attributes.
+
+**How it attaches.** The agent code is not changed. `tracing.instrument()` replaces `agent._call` (which every model call goes through) and `agent._agent_loop` (which receives `dispatch_fn`, local or MCP) with wrapped versions. With `--trace off` nothing is replaced. The tracer provider is our own, not the global one, because mcp writes its own spans through the global OpenTelemetry API.
+
+Langfuse shows a trace's Input and Output from the root span's `langfuse.observation.input` and `langfuse.observation.output` (JSON strings): the query, and the answer the operator saw. `langfuse.trace.input` and `langfuse.trace.output` are deprecated in Langfuse v4 and showed `undefined`.
+
+**Not sent:** system prompts and knowledge base text.
+
+**Limitations**
+- Anthropic's `input_tokens` does not include cached tokens, so the trace's `gen_ai.usage.input_tokens` is fresh + cache read + cache write. Cost uses cache write ×1.25 and cache read ×0.1. The agent's own budget guard (`agent.cost_usd`) still ignores cache tokens. The agent does not use `cache_control` yet, so today both numbers agree.
+- A tool refused by layer 2 or 3 never runs, so it gets no `execute_tool` span. It appears as an event with its turn number, timed at the end of the agent loop.
+
 ## Files
 
 | File                  | Purpose                                                      |
@@ -1341,7 +1418,7 @@ Q="Merton is under a flood alert — what's the situation there?"
 | `tests/conftest.py`   | Autouse fixture for all tests: forces `DATA_SOURCE=fake` and blocks the network |
 | `tests/test_live.py`  | Offline tests for live mode with a fake `httpx.get`: measure choice on real EA response shapes, `unknown` cases, timeout, 500, broken JSON, retry, alert folders |
 | `multilingual.py`     | M4 pipeline: `detect_language`, English main agent, `lang_check`, `check_facts`, simple and agent translators, judge, retry loop, shared budget, JSONL log |
-| `run_multilingual.py` | Command-line entry point for the M4 pipeline, `--translator simple\|agent`, `--budget`, `--no-rag`, `--data live\|fake` |
+| `run_multilingual.py` | Command-line entry point for the M4 pipeline, `--translator simple\|agent`, `--budget`, `--no-rag`, `--data live\|fake`, `--trace` |
 | `glossary.csv`        | 32 terms, en / uk / es / ru: EA warning levels, internal statuses, safety terms, names that stay in English |
 | `runs_m4.txt`         | M4 runs: 12 pipeline runs, prompt versions v1–v3          |
 | `tests/test_multilingual.py` | Offline tests for the M4 pipeline: language detection (incl. all group L questions), `check_facts`, judge loop, shared budget, `lang_check`, translator agent |
@@ -1352,6 +1429,7 @@ Q="Merton is under a flood alert — what's the situation there?"
 | `requirements.txt`    | `anthropic`, `python-dotenv`, `httpx` (live EA API), `pytest`, `fastembed`, `mcp` (M5 server) |
 | `out/alerts/live/`, `out/alerts/fake/` | Alert files per data source (git-ignored) |
 | `guards.py`           | M6: the four protection layers and the `Layers` setting       |
+| `tracing.py`          | M7: OpenTelemetry GenAI spans, Langfuse/console export, `--trace` |
 | `attacks.py`          | M6 red team: attacks × layers table, incident definitions     |
 | `trusting_model.py`   | M6: fake model that always obeys an injection (free runs)     |
 | `knowledge_base_attack/` | M6: poisoned `FIXTURE` documents, added only on request    |

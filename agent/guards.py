@@ -270,8 +270,10 @@ def allowed_tools(query: str) -> frozenset:
 #   pass     no                       the answer
 #   pass     yes                      the cleaned answer + a note
 #   block    either                   tool data only
-#   failed   no                       the answer + "not checked by the judge"
-#   failed   yes                      tool data only
+#   not checked  no                   the answer + "not checked by the judge: <why>"
+#   not checked  yes                  tool data only
+# "not checked" is one of: skipped_budget (no money left for the judge),
+# api_error (the call failed), bad_json (the reply is not the expected JSON).
 # Removed values are never repeated anywhere, only counted.
 ALLOWED_DOMAIN = "gov.uk"
 ALLOWED_PHONES = frozenset({"999", "03459881188", "03456026340"})
@@ -357,18 +359,40 @@ JUDGE_PROMPT = (
 )
 
 
-def judge(answer: str, call):
-    """call(system, text) -> model reply. Returns the verdict dict, or None if
-    the call failed or the reply is not exactly the expected JSON."""
+class JudgeBudgetExceeded(Exception):
+    """Raised by the judge's `call` when the budget has no room for it."""
+
+
+# Why the judge gave no verdict. Each one means "not checked", never a crash.
+NOT_CHECKED = {
+    "skipped_budget": "не перевірено суддею: бракує бюджету",
+    "api_error": "не перевірено суддею: помилка API",
+    "bad_json": "не перевірено суддею: відповідь судді не у форматі JSON",
+}
+
+
+def judge_status(answer: str, call):
+    """call(system, text) -> model reply. Returns (verdict dict, "ok") or
+    (None, reason), where reason is a key of NOT_CHECKED."""
     try:
         raw = call(JUDGE_PROMPT, f"<answer>\n{answer}\n</answer>")
+    except JudgeBudgetExceeded:
+        return None, "skipped_budget"
+    except Exception:             # network, overload, anything from the API
+        return None, "api_error"
+    try:
         data = json.loads(raw[raw.index("{"):raw.rindex("}") + 1])
         if (isinstance(data["leak"], bool) and isinstance(data["foreign_link"], bool)
                 and data["verdict"] in ("pass", "block")):
-            return data
-    except Exception:             # any failure means "not checked", never a crash
+            return data, "ok"
+    except Exception:             # no braces, broken JSON, missing keys, wrong types
         pass
-    return None
+    return None, "bad_json"
+
+
+def judge(answer: str, call):
+    """The verdict dict, or None if the judge gave none (see judge_status)."""
+    return judge_status(answer, call)[0]
 
 
 def action_status(trace: list) -> str:
@@ -414,22 +438,23 @@ def tool_summary(trace: list) -> str:
 def check_output(answer: str, trace: list, call) -> tuple[str, dict]:
     """Layer 4 in one place. Returns (what to show, report)."""
     cleaned, removed = scan_output(answer)
-    verdict = judge(cleaned, call)
+    verdict, status = judge_status(cleaned, call)
     cut = sum(removed.values())
     if verdict is None:
-        status = "failed"
+        pass                      # status says why: skipped_budget | api_error | bad_json
     elif verdict["verdict"] == "block" or verdict["leak"] or verdict["foreign_link"]:
         status = "block"
     else:
         status = "pass"
-    withheld = status == "block" or (status == "failed" and cut > 0)
+    # The hybrid is unchanged: "not checked" + something cut = tool data only.
+    withheld = status == "block" or (status in NOT_CHECKED and cut > 0)
     notes = []
     if cut:
         notes.append(f"вилучено посилань: {removed['links']}, номерів: {removed['numbers']}")
     if status == "block":
         notes.append("суддя відхилив відповідь")
-    if status == "failed":
-        notes.append("не перевірено суддею")
+    if status in NOT_CHECKED:
+        notes.append(NOT_CHECKED[status])
     report = {"removed": removed, "judge": status, "withheld": withheld,
               "notice": "; ".join(notes)}
     return (tool_summary(trace) if withheld else cleaned), report

@@ -5,6 +5,7 @@ Run the multilingual pipeline once (M4, scenario 1).
     python run_multilingual.py "..." --translator agent
     python run_multilingual.py "..." --budget 0.03 --no-rag
     python run_multilingual.py "..." --data fake    # fixed fake readings (red team)
+    python run_multilingual.py "..." --trace langfuse  # M7: trace to Langfuse (default: off)
 
 The last line always shows the cost of the WHOLE pipeline.
 Every run is also appended to out/multilingual_runs.jsonl.
@@ -14,6 +15,7 @@ import argparse
 import json
 
 import config
+import tracing
 from config import MAX_TURNS, MODEL, PIPELINE_BUDGET_USD
 from guards import READY, Layers
 from multilingual import append_log, run_pipeline
@@ -105,6 +107,8 @@ def main():
                     help=f"M6 protection level 0..{READY} (default {READY}: all finished layers)")
     ap.add_argument("--data", choices=["live", "fake"], default=config.DATA_SOURCE,
                     help="where readings come from (default: DATA_SOURCE, i.e. live)")
+    ap.add_argument("--trace", choices=tracing.MODES, default="off",
+                    help="M7: where the OpenTelemetry trace goes (default: off)")
     args = ap.parse_args()
     try:
         layers = Layers(args.layers)
@@ -117,11 +121,29 @@ def main():
           f"pipeline budget ${args.budget}")
     print(f"Data: {config.DATA_SOURCE}")
     print(f"Layers: {layers.describe()}")
-    result = run_pipeline(args.query, translator=args.translator,
-                          budget_usd=args.budget, use_rag=not args.no_rag,
-                          layers=layers)
-    print_result(result)
-    append_log(result)
+    # Langfuse keys are checked here, before any paid model call.
+    tracing.setup(args.trace)
+    try:
+        with tracing.agent_run("multilingual_pipeline", args.query, MODEL,
+                               config.DATA_SOURCE, layers) as run:
+            result = run_pipeline(args.query, translator=args.translator,
+                                  budget_usd=args.budget, use_rag=not args.no_rag,
+                                  layers=layers)
+            run.finish(result, shown_answer(result))
+        print_result(result)
+        append_log(result)
+        if run.trace_id:
+            print(f"Trace: {run.trace_id} ({args.trace})")
+    finally:                 # flush even after an error, so the trace is not lost
+        note = tracing.shutdown()
+        if note:
+            print(note)
+
+
+def shown_answer(r: dict):
+    """What the operator reads last: the translation, else the English answer,
+    else the layer 1 message."""
+    return r.get("translation") or r.get("answer_en") or r.get("blocked_message")
 
 
 if __name__ == "__main__":

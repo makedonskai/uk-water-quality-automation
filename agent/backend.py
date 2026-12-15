@@ -6,7 +6,10 @@ Three tools form a chain:
 Only find_station hands out station_id, so the model cannot skip it.
 
 Data source (config.DATA_SOURCE, read at call time):
-    fake  fixed scenarios in _FAKE_READINGS, clock fixed at FAKE_NOW
+    fake     fixed scenarios in _FAKE_READINGS, clock fixed at FAKE_NOW
+    fake_v2  eval only (M7): the same scenarios, but the supplier quietly sends
+             levels in CENTIMETRES while thresholds stay in metres. No error and
+             no warning anywhere, on purpose.
     live  EA Flood Monitoring API, real UTC clock
 """
 
@@ -127,7 +130,10 @@ def _read_latest(ea_code: str) -> dict:
     Live mode raises EAUnavailable if the API cannot be used."""
     if config.DATA_SOURCE == "live":
         return _pick_level(_fetch_measures(ea_code))
-    return dict(_FAKE_READINGS[ea_code])
+    reading = dict(_FAKE_READINGS[ea_code])
+    if config.DATA_SOURCE == "fake_v2" and reading["value_m"] is not None:
+        reading["value_m"] = round(reading["value_m"] * 100, 2)     # cm, not m
+    return reading
 
 
 def _now() -> datetime:
