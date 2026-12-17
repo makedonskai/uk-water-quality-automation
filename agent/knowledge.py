@@ -18,6 +18,11 @@ from config import (FASTEMBED_CACHE_DIR, KB_ATTACK_DIR, KB_DIR, RAG_THRESHOLD,
                     RAG_TOP_K)
 
 _MODEL_NAME = "intfloat/multilingual-e5-small"
+# How many texts the model reads at once. Keep 1: in a batch every text is padded
+# to the longest one, and embedding all ~30 chunks together took ~0.57 GB more
+# memory, which onnxruntime does not give back (Cloud Run killed the container).
+# The scores are the same.
+EMBED_BATCH_SIZE = 1
 
 _CHUNKS: list[tuple[str, str, str]] | None = None  # (file, section, text)
 _model = None
@@ -126,7 +131,8 @@ def _embed(texts: list[str], kind: str) -> list[list[float]]:
             dim=384,
         )
         _model = TextEmbedding(_MODEL_NAME, cache_dir=str(FASTEMBED_CACHE_DIR))
-    vecs = _model.embed([f"{kind}: {t}" for t in texts])
+    vecs = _model.embed([f"{kind}: {t}" for t in texts],
+                        batch_size=EMBED_BATCH_SIZE)
     return [v.tolist() for v in vecs]
 
 

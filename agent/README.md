@@ -1590,6 +1590,11 @@ gcloud run deploy water-agent --source agent --region europe-west2 \
 - If the build fails on permissions, give the Cloud Build account `roles/run.builder`.
 
 Estimates, not yet measured in the cloud: image about 1.0-1.1 GB (0.6 GB
-compressed); memory peak about 1.2 GB (model measured at 1.08 GB locally, plus the
-MCP process), hence `2Gi`; cold start about 15-30 s. Artifact Registry is free up
-to 0.5 GB, so delete old images.
+compressed); cold start about 15-30 s. Artifact Registry is free up to 0.5 GB, so
+delete old images.
+
+Memory, measured on macOS with a full `/ask` (fake Claude, real MCP and knowledge
+base): peak about 1.1 GB for the server and the MCP process (58 MB) together.
+Linux needs more: with all chunks embedded in one batch (1.6 GB on macOS) Cloud
+Run went over `2Gi` on `/ask`. Hence `EMBED_BATCH_SIZE = 1` in `knowledge.py`.
+Check "Container memory utilization" after a deploy.
