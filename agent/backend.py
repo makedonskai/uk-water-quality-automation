@@ -264,6 +264,10 @@ def send_alert(station_id: str, reason: str) -> dict:
         return {"status": "already_sent", "alert_file": path.name}
 
     # 4. human confirmation
+    if not config.HUMAN_CONFIRM:          # HTTP service: nobody to ask
+        return {"status": "confirmation_required",
+                "hint": "The alert was NOT sent. An operator must confirm it; "
+                        "tell the user this."}
     # The human must see the reason too (it is text the model wrote). repr()
     # shows a line break as \\n, so the reason cannot fake a second prompt line.
     shown = repr(reason if isinstance(reason, str) else str(reason))[:300]

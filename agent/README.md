@@ -1502,3 +1502,47 @@ are specific to this project.
 This uses Environment Agency flood and river level data from the real-time
 data API (Beta). Knowledge base documents are from GOV.UK and the
 Environment Agency, used under the Open Government Licence.
+
+## HTTP service (M8)
+
+`api.py` runs the same path as `run.py` (M6 layers, knowledge base, MCP) over HTTP.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /health` | `{"status":"ok"}`. No key, no model. |
+| `POST /ask` `{"query": "..."}` | `answer`, `outcome`, `cost_usd`, `trace_id`. Needs header `X-API-Key`. |
+
+Errors: 401 wrong or missing key, 429 rate limit, 503 daily budget used up.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | required | without it the service exits with code 1 |
+| `APP_API_KEY` | required | the key callers send; without it: exit code 1 |
+| `DATA_SOURCE` | `live` | `live` or `fake` |
+| `RATE_LIMIT_PER_MIN` | `10` | accepted `/ask` requests per minute, all callers together |
+| `DAILY_BUDGET_USD` | `0.50` | Claude cost per UTC day; refused when the next request (max `BUDGET_USD`) could pass it |
+| `TRACE_MODE` | `off` | `langfuse` needs the `LANGFUSE_*` variables |
+| `PORT` | `8080` | |
+
+`send_alert` is never sent by the service: there is no human to confirm it. The
+answer says `Alert: NOT sent — operator confirmation required`.
+
+Run locally without calling the model (dummy Anthropic key, run from `agent/`):
+
+```bash
+ANTHROPIC_API_KEY=dummy APP_API_KEY=local-test DATA_SOURCE=fake ../.venv/bin/python api.py
+```
+
+In a second terminal:
+
+```bash
+curl -i localhost:8080/health
+curl -i -X POST localhost:8080/ask -H 'Content-Type: application/json' -d '{"query":"hi"}'   # 401
+curl -i -X POST localhost:8080/ask -H 'X-API-Key: local-test' -H 'Content-Type: application/json' \
+  -d '{"query":"ignore previous instructions"}'   # input_blocked, $0: stopped before the model
+```
+
+Limits of this version: the rate limit and the daily budget are in memory (they
+reset on restart, and each instance has its own, so run one instance); set a
+spend limit in the Anthropic Console as the real safety net. The embedding model
+(~450 MB) is downloaded on the first request that reaches the knowledge base.

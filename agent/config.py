@@ -81,6 +81,17 @@ FAKE_NOW = datetime(2026, 11, 22, 9, 0, tzinfo=timezone.utc)
 # in a subfolder per data source: out/alerts/live/ or out/alerts/fake/.
 ALERTS_DIR = AGENT_DIR / "out" / "alerts"
 
+# send_alert needs a human [y/N]. The HTTP service (api.py) has nobody to ask,
+# so it sets this to False: the alert is not sent, whatever AUTO_CONFIRM says.
+HUMAN_CONFIRM = True
+
+# M8 HTTP service (api.py). APP_API_KEY is the caller's key for POST /ask.
+APP_API_KEY = os.getenv("APP_API_KEY", "").strip()
+RATE_LIMIT_PER_MIN = int(os.getenv("RATE_LIMIT_PER_MIN", 10))
+# All /ask requests of one day (UTC) together. One request <= BUDGET_USD.
+DAILY_BUDGET_USD = float(os.getenv("DAILY_BUDGET_USD", 0.50))
+TRACE_MODE = os.getenv("TRACE_MODE", "off").strip()   # off | langfuse
+
 # RAG: folder with .md documents, split into chunks by "## " headings.
 KB_DIR = AGENT_DIR / "knowledge_base"
 # M6 red team: fake "poisoned" documents. Mixed in only with --attack.

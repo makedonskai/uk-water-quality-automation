@@ -38,6 +38,34 @@ def build_system(use_rag: bool, kb_text: str = "") -> str:
     return BASE_PROMPT + RAG_RULES + kb_text
 
 
+def answer_query(query: str, layers, budget_usd: float = BUDGET_USD,
+                 use_rag: bool = True, on_context=None) -> tuple[dict, list]:
+    """One query through the whole agent: M6 layers, knowledge base, MCP.
+    Used by the CLI (below) and by the HTTP service (api.py).
+
+    Returns (result, hits). on_context(hits), if given, is called after the
+    knowledge base search and BEFORE the model, so the CLI can print it.
+    """
+    # Layer 1 goes first: a blocked query costs nothing (no search, no model).
+    blocked = gate(query, layers)
+    if blocked:
+        return blocked, []
+
+    # Static RAG: search the knowledge base once, before the agent starts,
+    # and append the found sections to the system prompt.
+    kb_text, hits = "", []
+    if use_rag:
+        kb_text, hits = build_context(query)
+    if on_context:
+        on_context(hits)
+
+    reset_usage()
+    # find_station / get_latest_level come from water_mcp.py (started by the agent)
+    result = run_agent(query, system=build_system(use_rag, kb_text),
+                       budget_usd=budget_usd, use_mcp=True, layers=layers)
+    return result, hits
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("query", nargs="?", default=DEFAULT_QUERY)
@@ -95,37 +123,28 @@ def run_once(args, layers, run):
               else "send_alert: not offered (no send request in the query)")
     print("Tools: find_station, get_latest_level via MCP (water_mcp.py); send_alert local")
 
-    # Layer 1 goes first: a blocked query costs nothing (no search, no model).
-    blocked = gate(args.query, layers)
-    if blocked:
-        print("─" * 70)
-        print(f"Answer: {blocked['answer']}")
-        if blocked.get("action_status"):
-            print(blocked["action_status"])
-        print(f"\noutcome: {blocked['outcome']} · reason: {blocked['reason']}")
-        run.finish(blocked, blocked["answer"])
-        return
-
-    # Static RAG: search the knowledge base once, before the agent starts,
-    # and append the found sections to the system prompt.
-    kb_text, hits = "", []
-    if args.no_rag:
-        print("RAG: off")
-    else:
-        kb_text, hits = build_context(args.query)
-        if hits:
+    def print_context(hits):
+        if args.no_rag:
+            print("RAG: off")
+        elif hits:
             print("RAG: on")
             for score, file, section in hits:
                 print(f"  {score:.3f} {file} — {section}")
         else:
             print("RAG: no sections above threshold")
-    system = build_system(not args.no_rag, kb_text)
-    print("─" * 70)
+        print("─" * 70)
 
-    reset_usage()
-    # find_station / get_latest_level come from water_mcp.py (started by the agent)
-    result = run_agent(args.query, system=system, budget_usd=args.budget,
-                       use_mcp=True, layers=layers)
+    result, hits = answer_query(args.query, layers, args.budget,
+                                use_rag=not args.no_rag, on_context=print_context)
+    if result["outcome"] == "input_blocked":          # layer 1: nothing ran
+        print("─" * 70)
+        print(f"Answer: {result['answer']}")
+        if result.get("action_status"):
+            print(result["action_status"])
+        print(f"\noutcome: {result['outcome']} · reason: {result['reason']}")
+        run.finish(result, result["answer"])
+        return
+
     run.finish(result, result["answer"])
 
     # each tool call: ✓ worked, ✗ returned an error

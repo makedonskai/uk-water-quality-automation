@@ -411,6 +411,8 @@ def action_status(trace: list) -> str:
     if "already_sent" in by_status:
         return (f"Alert: not sent now (already sent earlier for "
                 f"{station(by_status['already_sent'][0])})")
+    if "confirmation_required" in by_status:
+        return "Alert: NOT sent — operator confirmation required"
     if "declined_by_user" in by_status:
         return "Alert: declined by operator"
     # no call, refused by a layer, not offered, or the tool returned an error
