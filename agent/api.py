@@ -33,6 +33,7 @@ from pydantic import BaseModel
 
 import agent
 import config          # also loads .env
+import knowledge
 import tracing
 from guards import Layers
 from run import answer_query
@@ -102,6 +103,9 @@ async def lifespan(app):
     check_env()
     config.HUMAN_CONFIRM = False
     tracing.setup(config.TRACE_MODE)      # checks the Langfuse keys, if on
+    # Load the embedding model and index before the first request: Cloud Run
+    # gives extra CPU at startup, and a broken model shows up at once.
+    knowledge._ensure_index()
     try:
         yield
     finally:

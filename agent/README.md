@@ -1545,4 +1545,51 @@ curl -i -X POST localhost:8080/ask -H 'X-API-Key: local-test' -H 'Content-Type: 
 Limits of this version: the rate limit and the daily budget are in memory (they
 reset on restart, and each instance has its own, so run one instance); set a
 spend limit in the Anthropic Console as the real safety net. The embedding model
-(~450 MB) is downloaded on the first request that reaches the knowledge base.
+is loaded at startup (locally it is downloaded once, ~450 MB).
+
+## Deploy to Cloud Run
+
+`Dockerfile`, `.dockerignore`, `.gcloudignore` and `constraints.txt` (exact library
+versions) are in `agent/`. Cloud Build builds the image; no local Docker.
+
+Run from the repo root in a terminal, after installing `gcloud`. Replace
+`PROJECT_ID`. **Run each `read` line on its own:** pasted as a block, `read`
+takes the next line as the secret. It waits silently: paste the value, press Enter.
+Use a long random value for `app-api-key`.
+
+```bash
+gcloud auth login
+gcloud config set project PROJECT_ID
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com \
+  artifactregistry.googleapis.com secretmanager.googleapis.com
+
+gcloud secrets create anthropic-api-key --replication-policy=automatic
+gcloud secrets create app-api-key --replication-policy=automatic
+read -rs V && printf %s "$V" | gcloud secrets versions add anthropic-api-key --data-file=- ; unset V
+read -rs V && printf %s "$V" | gcloud secrets versions add app-api-key --data-file=- ; unset V
+
+gcloud iam service-accounts create water-agent-run
+SA=water-agent-run@PROJECT_ID.iam.gserviceaccount.com
+for S in anthropic-api-key app-api-key; do
+  gcloud secrets add-iam-policy-binding $S \
+    --member=serviceAccount:$SA --role=roles/secretmanager.secretAccessor
+done
+
+gcloud run deploy water-agent --source agent --region europe-west2 \
+  --service-account $SA --allow-unauthenticated \
+  --min-instances 0 --max-instances 1 --concurrency 1 \
+  --cpu 1 --memory 2Gi --cpu-boost --timeout 120 \
+  --set-env-vars DATA_SOURCE=live \
+  --set-secrets ANTHROPIC_API_KEY=anthropic-api-key:latest,APP_API_KEY=app-api-key:latest
+```
+
+- `--allow-unauthenticated`: the URL is public; `/ask` is protected by `APP_API_KEY`.
+- `europe-west2` is London; `europe-west1` is slightly cheaper.
+- With `--concurrency 1` and `--max-instances 1`, while one `/ask` runs, other
+  requests (also `/health`) wait or get 429 from Cloud Run.
+- If the build fails on permissions, give the Cloud Build account `roles/run.builder`.
+
+Estimates, not yet measured in the cloud: image about 1.0-1.1 GB (0.6 GB
+compressed); memory peak about 1.2 GB (model measured at 1.08 GB locally, plus the
+MCP process), hence `2Gi`; cold start about 15-30 s. Artifact Registry is free up
+to 0.5 GB, so delete old images.

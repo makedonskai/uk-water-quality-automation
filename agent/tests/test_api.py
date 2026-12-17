@@ -31,6 +31,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "TRACE_MODE", "off")
     monkeypatch.setattr(config, "HUMAN_CONFIRM", True)   # restored after the test
     monkeypatch.setattr(run, "build_context", lambda q: ("", []))
+    monkeypatch.setattr(api.knowledge, "_ensure_index", lambda: None)
     monkeypatch.setattr(backend, "ALERTS_DIR", tmp_path)
     monkeypatch.setattr(api, "limits", api.Limits())
     with TestClient(api.app) as c:                       # runs the startup
