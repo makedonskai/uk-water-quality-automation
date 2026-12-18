@@ -6,5 +6,7 @@ httpx>=0.28,<1          # live EA API (already installed with anthropic, now imp
 pytest>=9.2,<10
 fastembed>=0.9,<0.10
 mcp>=2.1,<3             # M5: MCP server (water_mcp.py)
+fastapi>=0.115,<1       # M8: HTTP service (api.py)
+uvicorn>=0.55,<1        # M8: web server for api.py (already comes with mcp)
 opentelemetry-sdk>=1.45,<2                      # M7: tracing (api 1.45.2 already comes with mcp)
 opentelemetry-exporter-otlp-proto-http>=1.45,<2 # M7: OTLP export to Langfuse

@@ -161,6 +161,12 @@ def start(exporter, batch: bool = False):
     instrument()
 
 
+def flush(timeout_sec: int = FLUSH_TIMEOUT_SEC):
+    """Send buffered spans now and keep tracing on (a long-running service)."""
+    if _state["provider"] is not None:
+        _state["provider"].force_flush(timeout_millis=timeout_sec * 1000)
+
+
 def shutdown(timeout_sec: int = FLUSH_TIMEOUT_SEC) -> str:
     """Flush (so a short run is not lost in the buffer), stop, report delivery."""
     provider, exporter, mode = _state["provider"], _state["exporter"], _state["mode"]

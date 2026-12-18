@@ -1,0 +1,14 @@
+# Not uploaded to Google Cloud by `gcloud run deploy --source`.
+# Keep the same list as .dockerignore.
+.env
+**/.env*
+.venv
+.git
+evals
+tests
+out
+knowledge_base_attack
+runs*.txt
+**/__pycache__
+**/.pytest_cache
+**/.DS_Store
