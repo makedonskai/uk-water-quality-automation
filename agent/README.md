@@ -1547,6 +1547,15 @@ reset on restart, and each instance has its own, so run one instance); set a
 spend limit in the Anthropic Console as the real safety net. The embedding model
 is loaded at startup (locally it is downloaded once, ~450 MB).
 
+### Demo page
+
+`GET /` serves a single page (`static/index.html`, no external libraries, fonts or
+CDN) for demos: enter the access password, type a question or pick an example, and
+it calls `POST /ask` with the same limits as `curl`. It works on a phone: open the
+service URL in the browser. The password lives only in the page (not in storage,
+cookies or the URL); the answer is inserted as text, and a Content-Security-Policy
+allows only the page's own script and style. Opening the page does not call the model.
+
 ## M8 — Deploy to Google Cloud Run
 
 M8 has three tracks (A: AWS AgentCore, B: Cloud Run, C: Kubernetes/k3d). This
