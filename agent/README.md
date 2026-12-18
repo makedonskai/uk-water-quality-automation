@@ -1547,54 +1547,153 @@ reset on restart, and each instance has its own, so run one instance); set a
 spend limit in the Anthropic Console as the real safety net. The embedding model
 is loaded at startup (locally it is downloaded once, ~450 MB).
 
-## Deploy to Cloud Run
+## M8 — Deploy to Google Cloud Run
 
-`Dockerfile`, `.dockerignore`, `.gcloudignore` and `constraints.txt` (exact library
-versions) are in `agent/`. Cloud Build builds the image; no local Docker.
+M8 has three tracks (A: AWS AgentCore, B: Cloud Run, C: Kubernetes/k3d). This
+project took **path B, a managed runtime**.
 
-Run from the repo root in a terminal, after installing `gcloud`. Replace
-`PROJECT_ID`. **Run each `read` line on its own:** pasted as a block, `read`
-takes the next line as the secret. It waits silently: paste the value, press Enter.
-Use a long random value for `app-api-key`.
+| | |
+|---|---|
+| Service | `water-agent`, Cloud Run, `europe-west2` (London) |
+| URL | https://water-agent-711514533149.europe-west2.run.app |
+| `GET /health` | open, no key |
+| `POST /ask` | only with header `X-API-Key` (the key is not in this repo) |
+| Image | `Dockerfile` in `agent/`, built by Cloud Build (`--source`), no local Docker |
+
+### Check it
 
 ```bash
-gcloud auth login
-gcloud config set project PROJECT_ID
+URL=https://water-agent-711514533149.europe-west2.run.app
+curl -i $URL/health
+curl -s -X POST $URL/ask -H "X-API-Key: $APP_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"query":"What is the level at Kingston?"}'
+```
+
+Expected: `{"status":"ok"}`, then JSON with `answer`, `outcome`, `cost_usd`, `trace_id`
+(a real model call: about $0.009 in the log below). No key: 401.
+
+### Secrets
+
+| Secret (Secret Manager) | Environment variable |
+|---|---|
+| `anthropic-api-key` | `ANTHROPIC_API_KEY` |
+| `app-api-key` | `APP_API_KEY` |
+| `langfuse-public-key` | `LANGFUSE_PUBLIC_KEY` |
+| `langfuse-secret-key` | `LANGFUSE_SECRET_KEY` |
+
+- Service account `water-agent-run` runs the service. Its only role is
+  `secretAccessor`, on these 4 secrets.
+- `.env` never reaches the image: `.dockerignore` (build) and `.gcloudignore`
+  (upload) both list it. The Dockerfile has no keys. `tests/test_docker.py` checks both.
+- No key, no start: without `ANTHROPIC_API_KEY` or `APP_API_KEY` the container
+  exits with code 1. Cloud Run shows "container failed to start"; the log says
+  `Cannot start: ANTHROPIC_API_KEY is not set` (the name only, never a value).
+
+### Limits and budget
+
+| Limit | Value |
+|---|---|
+| Instances | `--max-instances 1`, `--concurrency 1` |
+| Rate | 10 `/ask` per minute (`RATE_LIMIT_PER_MIN`) |
+| Per request | $0.02 (`BUDGET_USD`) |
+| Per day (UTC) | $0.50 (`DAILY_BUDGET_USD`) |
+| Google Cloud | budget alert $5 (promotional credits not counted) |
+| Anthropic | $5 per month, prepaid, auto-reload off |
+
+### Observability in production
+
+`TRACE_MODE=langfuse` with the Langfuse keys from Secret Manager. Every `/ask`
+returns a `trace_id`, and that trace is in Langfuse: `invoke_agent → chat →
+execute_tool`, with `wq.data_source=live`.
+
+| Question | Where |
+|---|---|
+| What did the agent do, which tools, how much did it cost? | Langfuse, by `trace_id` |
+| Errors, `ask outcome=… cost_usd=…` lines, restarts | Cloud Run → Logs |
+| Memory, CPU, requests, instance count | Cloud Run → Metrics |
+| Money spent on the model | Anthropic Console |
+
+### Finding: memory
+
+At `2Gi` the container was killed during `/ask` (`Memory limit of 2048 MiB exceeded
+with 2066 MiB used`); startup was fine. Cause: the knowledge base was embedded in
+one batch, which needed about 0.5 GB more and was not given back. Fix:
+`EMBED_BATCH_SIZE = 1` in `knowledge.py` (full `/ask` on macOS: 1.64 GB before,
+1.11 GB after; the MCP process is 58 MB and does not load the model, see
+`tests/test_memory.py`). `2Gi` is enough.
+
+### Restart and state
+
+`spent_today_usd` from the log:
+
+| Moment | `spent_today_usd` |
+|---|---|
+| after request 1 | 0.008709 |
+| after request 2 | 0.017576 |
+| after request 3, after a restart | 0.008808 (without the restart: 0.026384) |
+
+- **Lost on restart:** the daily budget counter and the rate limit (they live in
+  process memory).
+- **Kept:** model and knowledge base (in the image), secrets (Secret Manager),
+  traces (Langfuse), the monthly limit (Anthropic).
+- Cloud Run stops an idle container by itself (log: "Shutting down", nobody ran a
+  command), so the counter resets often.
+- So the real safety net is the Anthropic limit. For production the counter
+  should live in Firestore or Redis (not done).
+
+### Key rotation
+
+`APP_API_KEY` and the Langfuse keys were replaced after being shown by accident.
+How it was done (no values here):
+
+1. Add a new version of the secret (`:latest` points to it).
+2. `gcloud run services update water-agent --region europe-west2 --update-env-vars APP_KEY_VERSION=<N>`
+   Changing a variable always creates a new revision, and it reads `:latest`.
+3. `gcloud secrets versions disable <old-version> --secret=<name>`. For Langfuse,
+   also delete the old key in Langfuse.
+
+Alternative: pin the version, `--update-secrets APP_API_KEY=app-api-key:<N>`.
+
+### Deploy
+
+Run from the repo root, after `gcloud auth login` and `gcloud config set project PROJECT_ID`.
+Secret values go from `.env` through a pipe, without copying by hand. This works
+when the line is only `NAME=value` (no trailing comment, no apostrophes).
+
+```bash
 gcloud services enable run.googleapis.com cloudbuild.googleapis.com \
   artifactregistry.googleapis.com secretmanager.googleapis.com
 
-gcloud secrets create anthropic-api-key --replication-policy=automatic
-gcloud secrets create app-api-key --replication-policy=automatic
-read -rs V && printf %s "$V" | gcloud secrets versions add anthropic-api-key --data-file=- ; unset V
-read -rs V && printf %s "$V" | gcloud secrets versions add app-api-key --data-file=- ; unset V
+for PAIR in ANTHROPIC_API_KEY:anthropic-api-key APP_API_KEY:app-api-key \
+            LANGFUSE_PUBLIC_KEY:langfuse-public-key LANGFUSE_SECRET_KEY:langfuse-secret-key; do
+  VAR=${PAIR%%:*}; NAME=${PAIR##*:}
+  gcloud secrets create $NAME --replication-policy=automatic
+  grep "^$VAR=" .env | cut -d= -f2- | tr -d '"\n' | gcloud secrets versions add $NAME --data-file=-
+done
 
 gcloud iam service-accounts create water-agent-run
 SA=water-agent-run@PROJECT_ID.iam.gserviceaccount.com
-for S in anthropic-api-key app-api-key; do
-  gcloud secrets add-iam-policy-binding $S \
+for NAME in anthropic-api-key app-api-key langfuse-public-key langfuse-secret-key; do
+  gcloud secrets add-iam-policy-binding $NAME \
     --member=serviceAccount:$SA --role=roles/secretmanager.secretAccessor
 done
 
 gcloud run deploy water-agent --source agent --region europe-west2 \
   --service-account $SA --allow-unauthenticated \
+  --cpu 1 --cpu-boost --memory 2Gi --timeout 120 \
   --min-instances 0 --max-instances 1 --concurrency 1 \
-  --cpu 1 --memory 2Gi --cpu-boost --timeout 120 \
-  --set-env-vars DATA_SOURCE=live \
-  --set-secrets ANTHROPIC_API_KEY=anthropic-api-key:latest,APP_API_KEY=app-api-key:latest
+  --set-env-vars DATA_SOURCE=live,TRACE_MODE=langfuse,LANGFUSE_BASE_URL=https://cloud.langfuse.com \
+  --set-secrets ANTHROPIC_API_KEY=anthropic-api-key:latest,APP_API_KEY=app-api-key:latest,LANGFUSE_PUBLIC_KEY=langfuse-public-key:latest,LANGFUSE_SECRET_KEY=langfuse-secret-key:latest
 ```
 
-- `--allow-unauthenticated`: the URL is public; `/ask` is protected by `APP_API_KEY`.
-- `europe-west2` is London; `europe-west1` is slightly cheaper.
-- With `--concurrency 1` and `--max-instances 1`, while one `/ask` runs, other
-  requests (also `/health`) wait or get 429 from Cloud Run.
-- If the build fails on permissions, give the Cloud Build account `roles/run.builder`.
+`--allow-unauthenticated` makes the URL public; `/ask` is protected by `APP_API_KEY`.
+If the build fails on permissions, give the Cloud Build account `roles/run.builder`.
 
-Estimates, not yet measured in the cloud: image about 1.0-1.1 GB (0.6 GB
-compressed); cold start about 15-30 s. Artifact Registry is free up to 0.5 GB, so
-delete old images.
+Change settings **without rebuilding the image** (a new revision, same image):
 
-Memory, measured on macOS with a full `/ask` (fake Claude, real MCP and knowledge
-base): peak about 1.1 GB for the server and the MCP process (58 MB) together.
-Linux needs more: with all chunks embedded in one batch (1.6 GB on macOS) Cloud
-Run went over `2Gi` on `/ask`. Hence `EMBED_BATCH_SIZE = 1` in `knowledge.py`.
-Check "Container memory utilization" after a deploy.
+```bash
+gcloud run services update water-agent --region europe-west2 --update-env-vars DAILY_BUDGET_USD=0.30
+gcloud run services update water-agent --region europe-west2 --update-secrets APP_API_KEY=app-api-key:<N>
+```
+
+Code changes need `gcloud run deploy ... --source agent` again.
