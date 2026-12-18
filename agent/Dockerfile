@@ -26,6 +26,7 @@ ENV HF_HUB_OFFLINE=1 PYTHONUNBUFFERED=1
 COPY api.py run.py agent.py backend.py config.py guards.py knowledge.py \
      mcp_client.py water_mcp.py tracing.py ./
 COPY knowledge_base ./knowledge_base
+COPY static ./static
 
 # api.py listens on PORT (Cloud Run sets it, default 8080).
 CMD ["python", "api.py"]

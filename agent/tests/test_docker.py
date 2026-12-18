@@ -77,4 +77,4 @@ def test_every_imported_module_is_copied():
                      else [node.module] if isinstance(node, ast.ImportFrom) else [])
             todo += [n for n in names if n in local]
     assert {f"{m}.py" for m in needed} <= copied
-    assert "knowledge_base" in copied
+    assert {"knowledge_base", "static"} <= copied     # the demo page is read at startup

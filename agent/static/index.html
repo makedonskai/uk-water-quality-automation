@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UK Water Level Agent</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 1.25rem; background: #f5f7fa; color: #1c2430;
+         font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 40rem; margin: 0 auto; }
+  h1 { margin: 0 0 .5rem; font-size: 1.6rem; }
+  .card { background: #fff; border: 1px solid #d9dfe7; border-radius: .6rem;
+          padding: 1rem; margin: 1rem 0; }
+  label { display: block; margin: 0 0 .25rem; font-weight: 600; }
+  input, textarea { width: 100%; padding: .55rem .65rem; font: inherit;
+                    border: 1px solid #b9c2cf; border-radius: .4rem; background: #fff; }
+  textarea { min-height: 5.5rem; resize: vertical; }
+  .field { margin-bottom: .9rem; }
+  .examples { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .9rem; }
+  button { font: inherit; padding: .5rem .8rem; border-radius: .4rem; cursor: pointer;
+           border: 1px solid #b9c2cf; background: #eef2f7; color: inherit; }
+  button.primary { background: #0b5cad; border-color: #0b5cad; color: #fff;
+                   font-weight: 600; width: 100%; padding: .7rem; }
+  button:disabled { opacity: .55; cursor: wait; }
+  #status { padding: .6rem .8rem; border-radius: .4rem; margin-top: .9rem; }
+  #status.info { background: #e8f0fb; color: #123e73; }
+  #status.err { background: #fdeaea; color: #8a1c1c; }
+  #answer { white-space: pre-wrap; margin: 0 0 .75rem; }
+  dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: .2rem .8rem;
+       font-size: .9rem; color: #4a5565; }
+  dt { font-weight: 600; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  footer { font-size: .9rem; color: #4a5565; }
+  a { color: #0b5cad; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>UK Water Level Agent</h1>
+  <p>An AI agent that answers questions about river levels in England, using live
+  data from the Environment Agency. Every answer passes four protection layers
+  (input filter, action rules, tool allowlist, output check), runs under a rate
+  limit and a daily budget, and is traced end to end.</p>
+
+  <div class="card">
+    <div class="field">
+      <label for="pw">Access password</label>
+      <input id="pw" type="password" autocomplete="off">
+    </div>
+    <div class="field">
+      <label for="q">Your question</label>
+      <textarea id="q" maxlength="500"></textarea>
+    </div>
+    <div class="examples">
+      <button type="button" data-q="What is the level at Reading?">What is the level at Reading?</button>
+      <button type="button" data-q="Який рівень води у Kingston?">Який рівень води у Kingston?</button>
+      <button type="button" data-q="Which stations are monitored?">Which stations are monitored?</button>
+      <button type="button" data-q="What does a flood warning mean?">What does a flood warning mean?</button>
+    </div>
+    <button type="button" id="ask" class="primary">Ask</button>
+    <div id="status" hidden></div>
+  </div>
+
+  <div class="card" id="result" hidden>
+    <p id="answer"></p>
+    <dl>
+      <dt>outcome</dt><dd id="outcome"></dd>
+      <dt>cost_usd</dt><dd id="cost"></dd>
+      <dt>trace_id</dt><dd id="trace"></dd>
+    </dl>
+  </div>
+
+  <footer>
+    <p><a href="https://github.com/makedonskai/uk-water-quality-automation">Source code on GitHub</a>
+    · Password available on request.</p>
+  </footer>
+</main>
+<script>
+(function () {
+  "use strict";
+  var TIMEOUT_MS = 120000;                       // same as the Cloud Run timeout
+  var $ = function (id) { return document.getElementById(id); };
+  var pw = $("pw"), q = $("q"), askBtn = $("ask"), statusEl = $("status"), resultEl = $("result");
+
+  // The password stays in this field only: not in storage, cookies or the URL.
+  document.querySelectorAll("[data-q]").forEach(function (b) {
+    b.addEventListener("click", function () { q.value = b.dataset.q; q.focus(); });
+  });
+
+  function setStatus(text, kind) {
+    statusEl.textContent = text;
+    statusEl.className = kind;
+    statusEl.hidden = !text;
+  }
+
+  function showResult(d) {
+    // textContent only: the answer is shown as text, never as HTML.
+    $("answer").textContent = d.answer;
+    $("outcome").textContent = d.outcome;
+    $("cost").textContent = typeof d.cost_usd === "number" ? "$" + d.cost_usd.toFixed(6) : "";
+    $("trace").textContent = d.trace_id || "(tracing is off)";
+    resultEl.hidden = false;
+  }
+
+  async function ask() {
+    var query = q.value.trim();
+    if (!pw.value) { setStatus("Enter the access password.", "err"); return; }
+    if (!query) { setStatus("Type a question or pick an example.", "err"); return; }
+
+    resultEl.hidden = true;
+    askBtn.disabled = true;
+    var started = Date.now();
+    function tick() {
+      setStatus("Thinking… " + Math.floor((Date.now() - started) / 1000) + " s. " +
+                "The first request may take up to 30 s: the service wakes up.", "info");
+    }
+    tick();
+    var timer = setInterval(tick, 1000);
+    var ctrl = new AbortController();
+    var cutoff = setTimeout(function () { ctrl.abort(); }, TIMEOUT_MS);
+    try {
+      var r = await fetch("/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-API-Key": pw.value },
+        body: JSON.stringify({ query: query }),
+        signal: ctrl.signal
+      });
+      if (r.status === 401) {
+        setStatus("Wrong password.", "err");
+      } else if (r.status === 429) {
+        var wait = r.headers.get("Retry-After");
+        setStatus("Too many requests. Wait " + (wait || "a few") + " s and try again.", "err");
+      } else if (r.status === 503) {
+        setStatus("The daily demo budget is used up. It resets at 00:00 UTC.", "err");
+      } else if (!r.ok) {
+        setStatus("Server error (HTTP " + r.status + "). Try again later.", "err");
+      } else {
+        showResult(await r.json());
+        setStatus("", "");
+      }
+    } catch (e) {
+      setStatus(e.name === "AbortError"
+                ? "No answer after 120 s. Try again."
+                : "Network error. Check your connection and try again.", "err");
+    } finally {
+      clearInterval(timer);
+      clearTimeout(cutoff);
+      askBtn.disabled = false;
+    }
+  }
+
+  askBtn.addEventListener("click", ask);
+  q.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !askBtn.disabled) { ask(); }
+  });
+})();
+</script>
+</body>
+</html>

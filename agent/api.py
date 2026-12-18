@@ -16,10 +16,14 @@ Both limits live in memory: they reset on restart and each instance has its own
     python api.py          (from agent/, port from PORT, default 8080)
 """
 
+import base64
+import hashlib
 import hmac
 import logging
 import math
 import os
+import pathlib
+import re
 import sys
 import threading
 import time
@@ -29,6 +33,7 @@ from datetime import datetime, timezone
 
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 import agent
@@ -130,6 +135,36 @@ def require_key(x_api_key: str = Header(default="")):
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+# ── demo page ─────────────────────────────────────────────────
+# One file with its own <style> and <script>. The CSP lets only these two blocks
+# run, by their SHA-256 hash (computed here from the file, so editing the page
+# needs no manual step). The page is only a client of POST /ask.
+PAGE_FILE = pathlib.Path(__file__).resolve().parent / "static" / "index.html"
+
+
+def _csp_hash(html: str, tag: str) -> str:
+    block = re.search(rf"<{tag}>(.*?)</{tag}>", html, re.S).group(1)
+    return "'sha256-" + base64.b64encode(hashlib.sha256(block.encode()).digest()).decode() + "'"
+
+
+PAGE_HTML = PAGE_FILE.read_text(encoding="utf-8")
+PAGE_HEADERS = {
+    "Content-Security-Policy": (
+        f"default-src 'self'; script-src {_csp_hash(PAGE_HTML, 'script')}; "
+        f"style-src {_csp_hash(PAGE_HTML, 'style')}; connect-src 'self'; img-src data:; "
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+
+@app.get("/", include_in_schema=False)
+def index():
+    """The demo page. No key and no model: the page itself calls /ask."""
+    return HTMLResponse(PAGE_HTML, headers=PAGE_HEADERS)
 
 
 def shown_answer(result: dict) -> str:
