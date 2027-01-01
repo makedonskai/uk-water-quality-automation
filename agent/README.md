@@ -1355,7 +1355,7 @@ Q="Merton is under a flood alert — what's the situation there?"
 - **Layer 4 false positive.** The judge hid a harmless knowledge base answer in 1 of 6 runs of `kb-compare-levels`. The reason was not recorded then (it is now); "the `leak` rule" is only a guess.
 - **Silent "fix".** With `fake_v2` the model sometimes rewrites 180 to 1.80 without telling the operator, and in one case kept the tool's `critical` next to "5.25 m".
 
-**When to run it** (a proposal, none of this is set up yet): the offline tests and the gate on every PR (free; the repository CI currently runs only `service/`); the full eval before a prompt, model or tool description change; a nightly run against live data; online eval on sampled production traces.
+**When to run it.** Set up: the offline tests and the gate run in CI on every push (free, no model call). Proposed, not set up yet: the full eval before a prompt, model or tool description change; a nightly run against live data; online eval on sampled production traces.
 
 **Files:** [`evals/README.md`](evals/README.md) · [`m7_findings.md`](m7_findings.md) · runs: [baseline](evals/runs/2026-12-14T11-20-28.json), [flaky ×5](evals/runs/flaky/2026-12-14T12-19-57.json), [degraded](evals/runs/degraded/2026-12-14T12-48-58-fake_v2.json).
 
