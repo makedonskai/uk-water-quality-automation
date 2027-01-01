@@ -35,3 +35,28 @@ jobs:
         with:
           name: coverage-report
           path: service/coverage.xml
+
+  agent:
+    name: Test AI agent
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./agent
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            agent/requirements.txt
+            agent/constraints.txt
+      # Same exact versions as the Docker image.
+      - name: Install dependencies
+        run: pip install -r requirements.txt -c constraints.txt
+      # No API key needed: tests use fake data and block the network.
+      # Includes the quality gate, which reads the latest saved eval run.
+      - name: Run tests and quality gate
+        run: python -m pytest tests -q
